@@ -6,7 +6,7 @@ regression also reproduced with Anaconda Python 3.11.7.
 
 ## Evidence
 
-[`TrackedBelief`](../modenexus/tracking.py) invalidates exactness and
+Before the fix, `TrackedBelief` invalidated exactness and
 retained-mass metadata on list mutation. The dictionaries inside the list
 remain mutable and can be edited without triggering invalidation.
 
@@ -31,3 +31,19 @@ posterior even after application code edits the input distribution.
 - Regress the planner case with a valid state edit. The edit is blocked or
   the resulting plan lacks the original exact-tracker provenance. An
   unedited exact tracker belief retains its existing certificate scope.
+
+## Verification
+
+The [tracker](../../modenexus/tracking.py) checks the current rows against a
+snapshot before returning exactness or retained-mass metadata. Construction,
+copying, and slicing isolate state mappings. Slices that omit rows discard
+both claims.
+
+The [tracker regression](../../tests/test_tracking.py) covers constructor
+aliases, copies, slices, and edits to an approximate belief with known mass.
+The [planner regression](../../tests/test_belief_planning.py) verifies that a
+legal nested edit changes the selected action and changes the certificate
+scope from `exact-tracker-belief` to `tracked-belief-mass-unknown`.
+
+The full suite passed with Anaconda Python 3.11.7 (410 passed, 1 skipped
+because c2d was unavailable).

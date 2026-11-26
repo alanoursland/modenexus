@@ -308,3 +308,36 @@ def test_tracked_belief_mutation_invalidates_metadata():
     sorted_copy.sort(key=lambda item: item[1])
     assert not sorted_copy.exact
     assert sorted_copy.retained_probability_mass is None
+
+
+def test_tracked_belief_nested_edits_invalidate_only_edited_snapshot():
+    from modenexus.tracking import TrackedBelief
+
+    state = {"m": "ok"}
+    belief = TrackedBelief(
+        [(state, 0.5), ({"m": "bad"}, 0.5)],
+        exact=True,
+        retained_probability_mass=1.0,
+    )
+    state["m"] = "bad"
+    assert belief[0][0] == {"m": "ok"}
+    assert belief.exact
+
+    for copied in (belief.copy(), belief[:], belief[::-1]):
+        assert copied.exact
+        copied[0][0]["m"] = "changed"
+        assert copied.retained_probability_mass is None
+        assert not copied.exact
+        assert not copied.copy().exact
+        assert not copied[:].exact
+        assert belief.exact
+
+    assert not belief[:1].exact
+    assert belief[:1].retained_probability_mass is None
+
+    approximate = TrackedBelief(
+        belief, exact=False, retained_probability_mass=0.8
+    )
+    assert approximate.retained_probability_mass == pytest.approx(0.8)
+    approximate[0][0]["m"] = "bad"
+    assert approximate.retained_probability_mass is None

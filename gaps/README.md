@@ -39,9 +39,6 @@ evidence and defines concrete completion criteria.
 - [MN-02 · Constrained learning objective](constrained-learning-objective.md) —
   EM and Adam need an explicit contract for telemetry sampled conditional
   on hard constraints.
-- [MN-03 · Tracked belief certificate provenance](tracked-belief-certificate-provenance.md) —
-  editing a nested state can change the recommended action while the planner
-  still certifies the edited input as an exact tracker belief.
 - [MN-04 · Impossible Torch evidence marginals](torch-impossible-evidence-marginals.md) —
   zero-evidence rows return all-zero values through the posterior API.
 - [MN-05 · Duplicate categorical labels](duplicate-categorical-labels.md) —
@@ -56,4 +53,4 @@ None.
 
 ## Fixed
 
-None.
+- [MN-03 · Tracked belief certificate provenance](fixed/tracked-belief-certificate-provenance.md)

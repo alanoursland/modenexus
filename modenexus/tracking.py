@@ -23,7 +23,8 @@ Transitions = Dict[str, Dict[str, Dict[str, float]]]
 class TrackedBelief(list):
     """List-compatible belief with exactness and retained-mass metadata.
 
-    Copies and slices retain metadata; in-place mutation invalidates it.
+    Copies and slices containing every row retain metadata. List mutation
+    and edits that change a state assignment invalidate it.
     Use ``list(belief)`` for a metadata-free list.
     """
 
@@ -34,14 +35,34 @@ class TrackedBelief(list):
         exact: bool,
         retained_probability_mass: Optional[float],
     ) -> None:
-        super().__init__(values)
-        self.exact = exact
-        self.retained_probability_mass = retained_probability_mass
+        super().__init__((dict(state), probability) for state, probability in values)
+        self._exact = exact
+        self._retained_probability_mass = retained_probability_mass
+        self._certified_rows = (
+            [(dict(state), probability) for state, probability in self]
+            if exact or retained_probability_mass is not None
+            else None
+        )
         self.source = "ModeTracker"
 
     def _invalidate(self) -> None:
-        self.exact = False
-        self.retained_probability_mass = None
+        self._exact = False
+        self._retained_probability_mass = None
+        self._certified_rows = None
+
+    def _check_provenance(self) -> None:
+        if self._certified_rows is not None and self != self._certified_rows:
+            self._invalidate()
+
+    @property
+    def exact(self) -> bool:
+        self._check_provenance()
+        return self._exact
+
+    @property
+    def retained_probability_mass(self) -> Optional[float]:
+        self._check_provenance()
+        return self._retained_probability_mass
 
     def __setitem__(self, index, value) -> None:
         super().__setitem__(index, value)
@@ -105,10 +126,13 @@ class TrackedBelief(list):
     def __getitem__(self, index):
         value = super().__getitem__(index)
         if isinstance(index, slice):
+            keeps_all_rows = len(value) == len(self)
             return TrackedBelief(
                 value,
-                exact=self.exact,
-                retained_probability_mass=self.retained_probability_mass,
+                exact=keeps_all_rows and self.exact,
+                retained_probability_mass=(
+                    self.retained_probability_mass if keeps_all_rows else None
+                ),
             )
         return value
 
@@ -412,7 +436,7 @@ class ModeTracker:
         z = _logsumexp(list(self._belief.values()))
         ranked = sorted(self._belief.items(), key=lambda kv: -kv[1])
         belief = TrackedBelief(
-            [(dict(k), math.exp(v - z)) for k, v in ranked],
+            [(k, math.exp(v - z)) for k, v in ranked],
             exact=self._belief_exact,
             retained_probability_mass=self._retained_probability_mass,
         )

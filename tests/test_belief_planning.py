@@ -3,10 +3,12 @@ import math
 import pytest
 
 from modenexus import (
+    ModeTracker,
     PlanControl,
     Planner,
     PlanningBudgetExceeded,
     PlanningCancelled,
+    SystemModel,
     TrackedBelief,
     iff,
 )
@@ -447,6 +449,48 @@ def test_plan_belief_prunes_rare_observations_into_fallback():
     assert bounded.certificate_scope == "tracked-belief-mass-bound"
     assert bounded.belief_retained_probability_mass == pytest.approx(0.99)
     assert bounded.maximum_regret < tracked.maximum_regret
+
+
+def test_nested_tracker_belief_edit_invalidates_planner_provenance():
+    model = SystemModel()
+    model.mode("mode", ("a", "b"), (0.75, 0.25))
+    belief = ModeTracker(model.compile(), exact=True).belief()
+    planner = Planner()
+    planner.mode("mode", ("a", "b", "goal", "dead"))
+    planner.command("action", ("fix_a", "fix_b"))
+    planner.observable("reading", ("a", "b"))
+    for mode in ("a", "b"):
+        planner.transition("mode", mode, "goal")
+        planner.transition("mode", mode, "dead")
+    compiled = planner.compile(horizon=2)
+
+    def outcomes(state, command):
+        mode = state["mode"]
+        if mode in ("goal", "dead"):
+            return [({"mode": mode}, 1.0)]
+        next_mode = "goal" if command["action"] == f"fix_{mode}" else "dead"
+        return [({"mode": next_mode}, 1.0)]
+
+    def plan():
+        return compiled.plan_belief(
+            belief=belief,
+            target={"mode": "goal"},
+            outcome_model=outcomes,
+            observation_model=lambda state, command: {"reading": "a"},
+        )
+
+    original = plan()
+    assert original.action == {"action": "fix_a"}
+    assert original.expected_utility == pytest.approx(0.75)
+    assert original.certificate_scope == "exact-tracker-belief"
+
+    belief[0][0]["mode"] = "b"
+    edited = plan()
+    assert edited.action == {"action": "fix_b"}
+    assert edited.expected_utility == pytest.approx(1.0)
+    assert edited.certificate_scope == "tracked-belief-mass-unknown"
+    assert edited.belief_exact is False
+    assert edited.belief_retained_probability_mass is None
 
 
 def test_plan_belief_skips_observations_after_final_action():

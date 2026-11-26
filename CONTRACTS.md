@@ -221,8 +221,10 @@ normalized approximation to retained trajectories.
 
 `TrackedBelief` carries exactness and retained-mass metadata:
 
-- copying and slicing preserve the metadata;
-- in-place mutation invalidates exactness and retained-mass claims;
+- copies and slices containing every row preserve metadata and copy the state mappings;
+- dropping rows through slicing discards exactness and retained-mass claims;
+- list mutations invalidate the claims, and reading metadata checks whether
+  state assignments still match the certified snapshot;
 - conversion with `list(belief)` intentionally discards the metadata.
 
 Per-variable transition rows are probability distributions. Joint transition
