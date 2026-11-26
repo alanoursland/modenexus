@@ -25,3 +25,20 @@ or return distinct internal states that the caller cannot tell apart.
   equivalent validation.
 - Verify that ordinary distinct-label domains still decode to unique
   assignments and normalized posterior rows.
+
+## Verification
+
+The [domain validator](../../modenexus/diagnosis.py) rejects repeated values
+using label equality. Model declarations validate before allocating a
+domain, planner modes, commands, and observables reuse the validator, and
+compiled-system loading validates categorical domains when reconstructing
+their variables.
+
+The [model regressions](../../tests/test_diagnosis.py) cover repeated
+strings, equal Boolean and numeric labels, and unhashable labels. They
+also verify that a valid declaration can follow a rejected one, with
+normalized posteriors and distinct MAP assignments. The
+[planner and persistence regressions](../../tests/test_persistence_planning.py)
+cover all three planner declarations and a saved system with duplicate
+labels. The Anaconda Python 3.11.7 suite passed with 420 passed and one
+skip because c2d was unavailable.

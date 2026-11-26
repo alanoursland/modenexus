@@ -119,6 +119,30 @@ def test_mode_priors_reject_invalid_relative_weights(priors):
         m.mode("component", ("ok", "bad"), priors)
 
 
+@pytest.mark.parametrize("labels", [("x", "x"), (True, 1)])
+def test_duplicate_mode_labels_leave_model_reusable(labels):
+    model = SystemModel()
+    with pytest.raises(ValueError, match=r"variable 'mode' has duplicate value"):
+        model.mode("mode", labels, (0.3, 0.7))
+    assert model.cnf.spec.num_vars == 0
+
+    model.mode("mode", ("x", "y"), (0.3, 0.7))
+    compiled = model.compile()
+    assert compiled.mode_posteriors({})["mode"] == pytest.approx(
+        {"x": 0.3, "y": 0.7}
+    )
+    assert [d.modes for d in compiled.map_diagnoses({}, k=2)] == [
+        {"mode": "y"}, {"mode": "x"}
+    ]
+
+
+def test_finite_variable_rejects_equal_unhashable_labels():
+    model = SystemModel()
+    with pytest.raises(ValueError, match=r"variable 'state' has duplicate value"):
+        model.finite("state", (["x"], ["x"]))
+    model.finite("state", (["x"], ["y"]))
+
+
 def test_mode_priors_are_documented_relative_weights():
     m = SystemModel()
     m.mode("component", ("ok", "bad"), (0.9, 0.9))

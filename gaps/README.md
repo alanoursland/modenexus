@@ -37,9 +37,6 @@ evidence and defines concrete completion criteria.
   on hard constraints.
 - [MN-04 · Impossible Torch evidence marginals](torch-impossible-evidence-marginals.md) —
   zero-evidence rows return all-zero values through the posterior API.
-- [MN-05 · Duplicate categorical labels](duplicate-categorical-labels.md) —
-  duplicate labels can make distinct states indistinguishable and invalidate
-  decoded posterior rows.
 - [MN-06 · Zero-result diagnosis queries](diagnosis-zero-result-count.md) —
   `diagnoses(k=0)` can return one result.
 
@@ -49,5 +46,6 @@ None.
 
 ## Fixed
 
+- [MN-05 · Duplicate categorical labels](fixed/duplicate-categorical-labels.md)
 - [CompileControl preprocessing coverage](fixed/compile-control-preprocessing-coverage.md)
 - [MN-03 · Tracked belief certificate provenance](fixed/tracked-belief-certificate-provenance.md)

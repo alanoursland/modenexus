@@ -41,6 +41,24 @@ def _validate_probability(owner: str, parameter: str, value: float) -> float:
     return probability
 
 
+def _categorical_values(name: str, values: Sequence, kind: str) -> Tuple:
+    values = tuple(values)
+    if not values:
+        raise ValueError(f"{kind} {name!r} needs at least 1 value; got {values!r}")
+    try:
+        if len(set(values)) == len(values):
+            return values
+    except TypeError:
+        # Formula-only finite variables can have unhashable labels.
+        pass
+    for index, value in enumerate(values):
+        # Match the equality semantics of FiniteVar._index, including labels
+        # such as True and 1 that compare equal despite different types.
+        if values.index(value) != index:
+            raise ValueError(f"{kind} {name!r} has duplicate value {value!r}")
+    return values
+
+
 def _normalize_categorical_weights(
     name: str, values: Sequence, priors: Sequence[float]
 ) -> List[float]:
@@ -79,7 +97,7 @@ class FiniteVar:
 
     def __init__(self, name: str, values: Sequence, fd_var: int):
         self.name = name
-        self.values = tuple(values)
+        self.values = _categorical_values(name, values, "variable")
         self.fd_var = fd_var
 
     def _index(self, value) -> int:
@@ -223,15 +241,15 @@ class SystemModel:
         ``mode=True`` includes the variable in reported diagnoses. Supplying
         ``priors`` also marks it as a mode.
         """
-        values = tuple(values)
-        if not values:
-            raise ValueError(
-                f"variable {name!r} needs at least 1 value; got {values!r}"
-            )
-        fd_var = self.cnf.spec.add_var(len(values))
-        v = self._register(FiniteVar(name, values, fd_var))
-        if priors is not None:
-            normalized = _normalize_categorical_weights(name, values, priors)
+        v = FiniteVar(name, values, self.cnf.spec.num_vars)
+        normalized = (
+            _normalize_categorical_weights(name, v.values, priors)
+            if priors is not None
+            else None
+        )
+        self._register(v)
+        fd_var = self.cnf.spec.add_var(len(v.values))
+        if normalized is not None:
             for i, p in enumerate(normalized):
                 self._prior_weights[self.cnf.spec.mvlit(fd_var, i)] = p
         if mode or priors is not None:

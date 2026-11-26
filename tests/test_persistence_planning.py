@@ -1,5 +1,6 @@
 """Serialization round-trip and MEXEC-style reconfiguration planning."""
 
+import json
 import math
 
 import pytest
@@ -22,8 +23,6 @@ def test_save_load_round_trip(tmp_path):
 
     # Header states all resource requirements up front (single-
     # allocation loading).
-    import json
-
     header = json.load(open(path))["header"]
     assert header["num_nodes"] == len(sys1.circuit)
     assert header["num_edges"] == sys1.circuit.num_edges
@@ -42,6 +41,27 @@ def test_save_load_round_trip(tmp_path):
     d1 = sys1.map_diagnoses({"alarm": True}, k=2)
     d2 = sys2.map_diagnoses({"alarm": True}, k=2)
     assert [d.modes for d in d1] == [d.modes for d in d2]
+
+
+def test_load_rejects_duplicate_categorical_labels(tmp_path):
+    model = SystemModel()
+    model.mode("mode", ("ok", "stuck"), (0.95, 0.05))
+    path = tmp_path / "system.json"
+    model.compile().save(path)
+    document = json.loads(path.read_text())
+    document["vars"][0]["values"] = ["ok", "ok"]
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(ValueError, match=r"variable 'mode' has duplicate value 'ok'"):
+        CompiledSystem.load(path)
+
+
+@pytest.mark.parametrize("declaration", ["mode", "command", "observable"])
+def test_planner_rejects_duplicate_categorical_labels(declaration):
+    planner = Planner()
+    declare = getattr(planner, declaration)
+    with pytest.raises(ValueError, match=rf"{declaration} 'state' has duplicate value"):
+        declare("state", ("x", "y", "x"))
 
 
 def siderostat_planner():

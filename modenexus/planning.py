@@ -25,7 +25,11 @@ from typing import (
 
 from . import fd
 from .compile_control import CompileControl
-from .diagnosis import SystemModel, _normalize_categorical_weights
+from .diagnosis import (
+    SystemModel,
+    _categorical_values,
+    _normalize_categorical_weights,
+)
 from .formula import Formula
 from .invariants import (
     ModeNexusInvariantError,
@@ -1811,11 +1815,7 @@ class Planner:
         """A state variable; ``priors`` (if given) weight step 0 —
         the initial-mode likelihood used by estimation.  A mode with no
         declared transition rules is static and persists across every step."""
-        values = tuple(values)
-        if not values:
-            raise ValueError(
-                f"mode {name!r} needs at least 1 value; got {values!r}"
-            )
+        values = _categorical_values(name, values, "mode")
         if priors is not None:
             priors = tuple(_normalize_categorical_weights(name, values, priors))
         self._modes[name] = (values, priors)
@@ -1823,22 +1823,11 @@ class Planner:
     def command(self, name: str, values: Sequence) -> None:
         """A per-step command input; include an inert value (e.g.
         ``"none"``) if doing nothing must be expressible."""
-        values = tuple(values)
-        if not values:
-            raise ValueError(
-                f"command {name!r} needs at least 1 value; got {values!r}"
-            )
-        self._commands[name] = values
+        self._commands[name] = _categorical_values(name, values, "command")
 
     def observable(self, name: str, values: Sequence = (False, True)) -> None:
         """A per-step sensed value, constrained via :meth:`behavior`."""
-        values = tuple(values)
-        if not values:
-            raise ValueError(
-                f"observable {name!r} needs at least 1 value; got "
-                f"{values!r}"
-            )
-        self._observables[name] = values
+        self._observables[name] = _categorical_values(name, values, "observable")
 
     def behavior(
         self, fn: Callable[[Dict[str, object]], Formula]
