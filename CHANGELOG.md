@@ -4,6 +4,21 @@ Notable user-facing changes are recorded here for inclusion in release notes.
 
 ## Unreleased
 
+### Performance
+
+- Sped up FD compilation roughly 4x on large chained/temporal theories by
+  replacing per-visit union-find component detection with clause variable
+  bitmasks (greedy single-component fast path + exact disjoint-mask merge),
+  indexing clauses by variable so branching only touches the clauses that
+  mention the decision variable, and precomputing per-clause unit summaries
+  for BCP. Same algorithm, identical circuits and counts (402-test suite
+  unchanged). Measured on the qsim_dnnf temporal benchmark
+  (`gaps/sliced-theory-compilation.md`): a 3-slice 2-tank-cascade theory
+  compiles in 17s vs 71s, and horizons that previously exceeded every
+  budget (H=3, 4, 6) now compile. The gap stays open for the structural
+  fix (interface-based composition); the remaining per-visit cost is
+  O(clauses) set copies inherent to the residual-set representation.
+
 ## 0.2.0 - 2026-07-25
 
 **your numbers will change.** ModeNexus 0.2.0 corrects inference and planning

@@ -372,6 +372,16 @@ class _FDCompiler:
         self.builder = FDBuilder(cnf.spec)
         self.table: List[FDClause] = []
         self.cvars: List[frozenset] = []
+        # per-clause variable bitmask (bit v set iff var v occurs) and
+        # unit summary: () for the empty clause, (var, val) for a forcing
+        # unit, None otherwise. Both are read in the solver's hot loops,
+        # where integer bit tests beat set membership and re-inspection.
+        self.cmasks: List[int] = []
+        self.cunits: List[Optional[Tuple[int, int]]] = []
+        # var -> set of interned clause ids mentioning it, so assign_set
+        # can separate touched from untouched clauses with C-speed set
+        # intersection instead of a per-clause Python loop
+        self.by_var: Dict[int, set] = {}
         self.index: Dict[FDClause, int] = {}
         # (clause id, var, val) -> new clause id, or -1 when satisfied
         self._assign_cache: Dict[Tuple[int, int, int], int] = {}
@@ -388,6 +398,20 @@ class _FDCompiler:
             cid = len(self.table)
             self.table.append(clause)
             self.cvars.append(frozenset(var for var, _ in clause))
+            mask = 0
+            by_var = self.by_var
+            for var, _ in clause:
+                mask |= 1 << var
+                by_var.setdefault(var, set()).add(cid)
+            self.cmasks.append(mask)
+            if not clause:
+                self.cunits.append(())
+            elif len(clause) == 1 and len(clause[0][1]) == 1:
+                var, vs = clause[0]
+                (val,) = vs
+                self.cunits.append((var, val))
+            else:
+                self.cunits.append(None)
             self.index[clause] = cid
         return cid
 
@@ -413,11 +437,21 @@ class _FDCompiler:
     def assign_set(
         self, cids: FrozenSet[int], var: int, val: int
     ) -> FrozenSet[int]:
-        out = set()
-        for cid in cids:
-            r = self.assign_clause(cid, var, val)
+        # Most clauses do not mention ``var``: separate the touched few
+        # with one C-speed intersection and carry the rest wholesale.
+        watchers = self.by_var.get(var)
+        if not watchers:
+            return cids
+        touched = cids & watchers
+        if not touched:
+            return cids
+        assign_clause = self.assign_clause
+        out = set(cids - touched)
+        add = out.add
+        for cid in touched:
+            r = assign_clause(cid, var, val)
             if r >= 0:
-                out.add(r)
+                add(r)
         return frozenset(out)
 
     def bcp(
@@ -425,18 +459,19 @@ class _FDCompiler:
     ) -> Tuple[Optional[Dict[int, int]], FrozenSet[int]]:
         assigned: Dict[int, int] = {}
         current = cids
+        cunits = self.cunits
         while True:
             forced: Dict[int, int] = {}
             for cid in current:
-                clause = self.table[cid]
-                if not clause:
+                u = cunits[cid]
+                if u is None:
+                    continue
+                if not u:  # the empty clause
                     return None, frozenset()
-                if len(clause) == 1 and len(clause[0][1]) == 1:
-                    var, vs = clause[0]
-                    (val,) = vs
-                    if forced.get(var, val) != val:
-                        return None, frozenset()
-                    forced[var] = val
+                var, val = u
+                if forced.get(var, val) != val:
+                    return None, frozenset()
+                forced[var] = val
             if not forced:
                 return assigned, current
             for var, val in forced.items():
@@ -445,37 +480,92 @@ class _FDCompiler:
                 assigned[var] = val
                 current = self.assign_set(current, var, val)
 
+    def split(
+        self, cids: FrozenSet[int]
+    ) -> List[Tuple[FrozenSet[int], int]]:
+        """Variable-connected components with their variable bitmasks.
+
+        Pass 1 merges only masks (a few C-speed AND/OR ops per clause;
+        the invariant that live masks stay pairwise disjoint makes the
+        result order-independent). The overwhelmingly common single-
+        component case returns the input set unchanged with no member
+        bookkeeping at all; only genuine splits pay for a second pass
+        assigning clauses to their (disjoint) group masks.
+        """
+        cmasks = self.cmasks
+        # Greedy fast path: try to grow a single connected mask. When
+        # every clause overlaps the accumulator (the overwhelmingly
+        # common case), the set is one component and we are done in two
+        # integer ops per clause. A clause disjoint from the accumulator
+        # is inconclusive (a later clause may still bridge), so fall
+        # through to the exact merge below.
+        acc = 0
+        connected = True
+        for cid in cids:
+            m = cmasks[cid]
+            if not m:  # variable-less clause: needs the exact pass
+                connected = False
+                break
+            if acc & m or not acc:
+                acc |= m
+            else:
+                connected = False
+                break
+        if connected:
+            return [(cids, acc)] if cids else []
+
+        masks: List[int] = []
+        zeros: List[int] = []  # variable-less clauses: singleton groups
+        for cid in cids:
+            m = cmasks[cid]
+            if m == 0:
+                zeros.append(cid)
+                continue
+            hit = -1
+            for gi in range(len(masks)):
+                gm = masks[gi]
+                if gm & m:
+                    if hit < 0:
+                        hit = gi
+                        masks[gi] = gm | m
+                    else:  # clause bridges two groups: merge, tombstone
+                        masks[hit] |= gm
+                        masks[gi] = 0
+            if hit < 0:
+                masks.append(m)
+        live = [gm for gm in masks if gm]
+        if not zeros:
+            if not live:
+                return []
+            if len(live) == 1:
+                return [(cids, live[0])]
+        members: List[set] = [set() for _ in live]
+        for cid in cids:
+            m = cmasks[cid]
+            if m == 0:
+                continue
+            for gi, gm in enumerate(live):
+                if gm & m:
+                    members[gi].add(cid)
+                    break
+        out: List[Tuple[FrozenSet[int], int]] = [
+            (frozenset(ms), gm) for ms, gm in zip(members, live) if ms
+        ]
+        out.extend((frozenset((cid,)), 0) for cid in zeros)
+        return out
+
     def components(self, cids: FrozenSet[int]) -> List[FrozenSet[int]]:
-        clause_list = list(cids)
-        parent = list(range(len(clause_list)))
+        return [comp for comp, _ in self.split(cids)]
 
-        def find(i: int) -> int:
-            while parent[i] != i:
-                parent[i] = parent[parent[i]]
-                i = parent[i]
-            return i
-
-        var_to_idx: Dict[int, int] = {}
-        for idx, cid in enumerate(clause_list):
-            for var in self.cvars[cid]:
-                if var in var_to_idx:
-                    ri, rj = find(var_to_idx[var]), find(idx)
-                    if ri != rj:
-                        parent[rj] = ri
-                else:
-                    var_to_idx[var] = idx
-        groups: Dict[int, List[int]] = {}
-        for idx, cid in enumerate(clause_list):
-            groups.setdefault(find(idx), []).append(cid)
-        return [frozenset(g) for g in groups.values()]
-
-    def pick_var(self, cids: FrozenSet[int]) -> int:
+    def pick_var(self, cids: FrozenSet[int], mask: int = 0) -> int:
         if self.var_order is not None:
-            present = set()
-            for cid in cids:
-                present |= self.cvars[cid]
+            present = mask
+            if not present:
+                cmasks = self.cmasks
+                for cid in cids:
+                    present |= cmasks[cid]
             for v in self.var_order:
-                if v in present:
+                if present >> v & 1:
                     return v
         counts: Counter = Counter()
         for cid in cids:
@@ -507,13 +597,15 @@ class _FDCompiler:
                 if assigned is None:
                     memo[cids] = b.false()
                     continue
-                comps = self.components(residual)
+                comps = self.split(residual)
                 if self.session is not None:
                     self.session.components += len(comps)
-                stack.append(("finish_set", cids, assigned, comps))
-                for comp in comps:
+                stack.append(
+                    ("finish_set", cids, assigned, [c for c, _ in comps])
+                )
+                for comp, comp_mask in comps:
                     if comp not in memo:
-                        stack.append(("comp", comp))
+                        stack.append(("comp", comp, comp_mask))
                     elif self.session is not None:
                         self.session.cache_hits += 1
             elif tag == "comp":
@@ -522,7 +614,7 @@ class _FDCompiler:
                     if self.session is not None:
                         self.session.cache_hits += 1
                     continue
-                var = self.pick_var(comp)
+                var = self.pick_var(comp, frame[2])
                 if self.session is not None:
                     self.session.decisions += 1
                 subsets = [
