@@ -64,3 +64,22 @@ kill.
    control does and does not cover.
 3. (Optional, from the secondary observation) `nodes` semantics
    documented as created-not-retained, or split into two fields.
+
+## Verification
+
+`SystemModel.compile()` now shares a control session across encoding and
+solving, with phase-specific snapshots and compile-local CNF state. The
+encoder reuses results for shared formula nodes, avoiding repeated walks
+through the folded XOR. The [contract](../../CONTRACTS.md) documents
+checkpoint behavior and node counts.
+
+The [regressions](../../tests/test_compile_control.py) interrupt encoding
+after clauses have been generated, verify that the model can be retried,
+and independently exercise relative timeouts and absolute deadlines with
+a deterministic clock. Progress is throttled independently of cancellation.
+On the original 24-term setup, an immediate cancellation reported
+`phase="expand"` in under 1 ms. An unrestricted retry finished in about
+26 ms in one local run and matched the analytic odd-parity probability.
+
+The full suite ran with Anaconda Python 3.11.7 (413 passed, 1 skipped
+because c2d was unavailable).

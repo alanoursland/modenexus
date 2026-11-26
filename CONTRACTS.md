@@ -121,6 +121,17 @@ cache limits are checked during compilation, and interruption exceptions
 carry the most recent `CompilationStats`. Statistics describe work observed
 by the implementation; they are not a pre-run upper bound.
 
+`SystemModel.compile()` uses one control session for formula expansion and
+circuit compilation. During expansion, snapshots have `phase="expand"`
+and zero circuit nodes and cache entries. The encoder polls cancellation
+and time limits as it visits formulas and reports progress at eligible
+checkpoints. Compilation snapshots use `phase="compile"`. The progress
+interval throttles callbacks. Cancellation and deadline checks run at
+checkpoints independently of that interval. Individual operations between
+checkpoints, including order selection and circuit finalization, can delay
+an interruption. An interrupted model compile leaves its declarations and
+base clauses available for retry.
+
 ## Native finite-domain representation
 
 Each finite-domain variable has one selected value. An FD leaf denotes

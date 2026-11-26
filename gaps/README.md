@@ -20,10 +20,6 @@ evidence and defines concrete completion criteria.
   ordering (>1 h / 80 GB) while compiling to tiny circuits (seconds, a few
   hundred nodes) under structure-aware orders; needs a decomposition hint
   or an APPLY/compose surface.
-- [CompileControl preprocessing coverage](compile-control-preprocessing-coverage.md)
-  — formula expansion runs outside all cooperative control: a folded
-  24-term XOR spends ~97 s ignoring `cancel`, `timeout_seconds`, and
-  `progress` before node creation begins (final circuit only 571 nodes).
 - [fit_priors mutates the compiled system](fit-priors-mutates-compiled-system.md)
   — the only learning entry point rewrites the live circuit's weights in
   place with no non-destructive fit surface, no public priors accessor,
@@ -53,4 +49,5 @@ None.
 
 ## Fixed
 
+- [CompileControl preprocessing coverage](fixed/compile-control-preprocessing-coverage.md)
 - [MN-03 · Tracked belief certificate provenance](fixed/tracked-belief-certificate-provenance.md)

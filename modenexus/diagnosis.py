@@ -326,11 +326,20 @@ class SystemModel:
         Keep ``modes_first=True`` when using :meth:`map_diagnoses`.
         ``control`` supplies optional limits and progress reporting.
         """
-        fd.encode(self._constraints, self.cnf)
+        session = control._start() if control is not None else None
+        if session is not None:
+            session.phase = "expand"
+            session.check(0, 0, force=True)
+        # Encoding creates auxiliary variables. Keep them local to this
+        # invocation so a failed or repeated compile leaves declarations intact.
+        cnf = self.cnf.copy()
+        fd.encode(self._constraints, cnf, _session=session)
+        if session is not None:
+            session.check(0, 0)
         if var_order is None and modes_first:
             var_order = [self.vars[n].fd_var for n in self._mode_vars]
-        circuit = fd.compile_fd(
-            self.cnf, var_order=var_order, smooth=True, control=control
+        circuit = fd._compile_fd(
+            cnf, var_order, smooth=True, heuristic="dynamic", session=session
         )
         return CompiledSystem(
             circuit=circuit,

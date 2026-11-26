@@ -16,7 +16,11 @@ from typing import Callable, Optional
 
 @dataclass(frozen=True)
 class CompilationStats:
-    """Snapshot of an in-progress or completed compilation."""
+    """Snapshot of an in-progress or completed compilation.
+
+    Builder snapshots count created nodes. Final snapshots count nodes in
+    the returned circuit, so the count can decrease after compaction.
+    """
 
     elapsed_seconds: float
     decisions: int
@@ -25,6 +29,7 @@ class CompilationStats:
     nodes: int
     cache_entries: int
     complete: bool = False
+    phase: str = "compile"
 
 
 class CompilationInterrupted(RuntimeError):
@@ -117,6 +122,7 @@ class _CompileSession:
         self.decisions = 0
         self.cache_hits = 0
         self.components = 0
+        self.phase = "compile"
 
     def snapshot(
         self, nodes: int, cache_entries: int, complete: bool = False
@@ -129,6 +135,7 @@ class _CompileSession:
             nodes=nodes,
             cache_entries=cache_entries,
             complete=complete,
+            phase=self.phase,
         )
 
     def check(self, nodes: int, cache_entries: int, force: bool = False) -> None:

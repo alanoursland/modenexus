@@ -13,7 +13,7 @@ from itertools import product
 from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from .circuit import AND, FALSE, LIT, OR, TRUE
-from .compile_control import CompileControl
+from .compile_control import CompileControl, _CompileSession
 from .eval import _forward
 from .kbest import _NodeStream
 
@@ -66,6 +66,15 @@ class FDCnf:
     def __init__(self, spec: Optional[FDSpec] = None):
         self.spec = spec or FDSpec()
         self.clauses: List[FDClause] = []
+
+    def copy(self) -> FDCnf:
+        """Copy the declarations and clauses for independent modification."""
+        cnf = FDCnf()
+        cnf.spec.sizes = self.spec.sizes.copy()
+        cnf.spec.offsets = self.spec.offsets.copy()
+        cnf.spec.total = self.spec.total
+        cnf.clauses = self.clauses.copy()
+        return cnf
 
     def add_clause(self, lits: Iterable[Tuple[int, Iterable[int]]]) -> None:
         """Add a disjunction of ``(var, values)`` literals.  Same-variable
@@ -657,6 +666,17 @@ def compile_fd(
     ``control`` supplies optional cooperative limits and progress reporting.
     See ``CONTRACTS.md`` for circuit properties and complexity scope.
     """
+    session = control._start() if control is not None else None
+    return _compile_fd(cnf, var_order, smooth, heuristic, session)
+
+
+def _compile_fd(
+    cnf: FDCnf,
+    var_order: Optional[Sequence[int]],
+    smooth: bool,
+    heuristic: str,
+    session: Optional[_CompileSession],
+) -> FDCircuit:
     if var_order is None and heuristic == "minfill":
         var_order = minfill_order(cnf)
     elif var_order is None and heuristic == "dtree":
@@ -664,8 +684,8 @@ def compile_fd(
     elif var_order is None and heuristic != "dynamic":
         raise ValueError(f"unknown heuristic {heuristic!r}")
     spec = cnf.spec
-    session = control._start() if control is not None else None
     if session is not None:
+        session.phase = "compile"
         session.check(0, 0, force=True)
     if any(clause == () for clause in cnf.clauses):
         b = FDBuilder(spec)
@@ -1112,16 +1132,32 @@ class FDAtom(Formula):
         return self.name or f"v{self.var}in{sorted(self.values)}"
 
 
-def encode(formulas: Iterable[Formula], cnf: FDCnf) -> None:
+def encode(
+    formulas: Iterable[Formula],
+    cnf: FDCnf,
+    *,
+    _session: Optional[_CompileSession] = None,
+) -> None:
     """Tseitin-encode formulas into ``cnf`` in place."""
     spec = cnf.spec
     cache: Dict[Tuple, FDLit] = {}
+    # Keep each visited object alive as well as its literal. A shared child
+    # in a folded XOR should be encoded once, before structural hash-consing.
+    encoded: Dict[int, Tuple[Formula, FDLit]] = {}
 
     def neg(lit: FDLit) -> FDLit:
         var, vs = lit
         return (var, spec.full(var) - vs)
 
     def enc(f: Formula) -> FDLit:
+        if _session is not None:
+            _session.check(0, 0)
+        key = id(f)
+        if key not in encoded:
+            encoded[key] = (f, encode_node(f))
+        return encoded[key][1]
+
+    def encode_node(f: Formula) -> FDLit:
         if isinstance(f, FDAtom):
             return (f.var, f.values)
         if isinstance(f, Not):
@@ -1164,6 +1200,8 @@ def encode(formulas: Iterable[Formula], cnf: FDCnf) -> None:
         if isinstance(f, Or):
             out = []
             for c in f.children:
+                if _session is not None:
+                    _session.check(0, 0)
                 l = lit_of(c)
                 if l is None:
                     return None
@@ -1172,6 +1210,8 @@ def encode(formulas: Iterable[Formula], cnf: FDCnf) -> None:
         return None
 
     def top(f: Formula) -> None:
+        if _session is not None:
+            _session.check(0, 0)
         if isinstance(f, And):
             for c in f.children:
                 top(c)
