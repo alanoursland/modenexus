@@ -278,6 +278,59 @@ def test_plan_belief_selects_observation_contingent_first_action():
     assert continuations == {"a_ready": "fix_a", "b": "fix_b"}
 
 
+@pytest.mark.parametrize("accuracy", [0.50, 0.59, 0.61, 0.85])
+def test_noisy_active_sensing_switches_at_utility_threshold(accuracy):
+    planner = Planner()
+    planner.mode("mode", ("left", "right", "goal", "dead"))
+    planner.command("action", ("sense", "left", "right"))
+    planner.observable("reading", ("left", "right"))
+    for side in ("left", "right"):
+        planner.transition("mode", side, "goal")
+        planner.transition("mode", side, "dead")
+
+    def outcomes(state, command):
+        mode = state["mode"]
+        action = command["action"]
+        if action == "sense" or mode in ("goal", "dead"):
+            return [({"mode": mode}, 1.0)]
+        return [({"mode": "goal" if action == mode else "dead"}, 1.0)]
+
+    def observations(state, command):
+        mode = state["mode"]
+        left_rate = 0.5
+        if command["action"] == "sense" and mode in ("left", "right"):
+            left_rate = accuracy if mode == "left" else 1 - accuracy
+        return [
+            ({"reading": "left"}, left_rate),
+            ({"reading": "right"}, 1 - left_rate),
+        ]
+
+    sensing_cost = 0.1
+    result = planner.compile(horizon=2).plan_belief(
+        belief=[({"mode": "left"}, 0.5), ({"mode": "right"}, 0.5)],
+        target={"mode": "goal"},
+        outcome_model=outcomes,
+        observation_model=observations,
+        action_costs={"sense": sensing_cost, "left": 0.0, "right": 0.0},
+    )
+
+    # Acting immediately succeeds half the time. Sensing and following
+    # the reading succeeds with probability accuracy, at the sensing cost.
+    assert result.expected_utility == pytest.approx(
+        max(0.5, accuracy - sensing_cost)
+    )
+    if accuracy > 0.5 + sensing_cost:
+        assert result.action == {"action": "sense"}
+        assert result.expected_goal_probability == pytest.approx(accuracy)
+        assert {
+            branch.observation["reading"]: branch.policy.action["action"]
+            for branch in result.policy.branches
+        } == {"left": "left", "right": "right"}
+    else:
+        assert result.action["action"] in ("left", "right")
+        assert result.expected_goal_probability == pytest.approx(0.5)
+
+
 def test_plan_belief_conditional_policy_has_explicit_node_budget():
     with pytest.raises(ValueError, match="max_policy_nodes"):
         repair_planner(horizon=2).plan_belief(

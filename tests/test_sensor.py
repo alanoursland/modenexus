@@ -42,6 +42,42 @@ def test_hidden_noise_vars_not_in_state():
     assert all(not k.startswith("_") for k in d.state)
 
 
+@pytest.mark.parametrize("alarm", [False, True])
+def test_categorical_noisy_sensor_map_matches_bayes_rule(alarm):
+    labels = ("ok", "degraded", "failed")
+    priors = (0.55, 0.30, 0.15)
+    false_positive, false_negative = 0.12, 0.20
+    model = SystemModel()
+    mode = model.mode("mode", labels, priors=priors)
+    model.sensor(
+        "alarm",
+        mode == "failed",
+        false_positive=false_positive,
+        false_negative=false_negative,
+    )
+    system = model.compile()
+    evidence = {"alarm": alarm}
+
+    alarm_rates = (false_positive, false_positive, 1 - false_negative)
+    masses = {
+        label: prior * (rate if alarm else 1 - rate)
+        for label, prior, rate in zip(labels, priors, alarm_rates)
+    }
+    total = sum(masses.values())
+    expected = {label: mass / total for label, mass in masses.items()}
+    ranked_labels = sorted(labels, key=expected.__getitem__, reverse=True)
+
+    assert system.log_evidence(evidence) == pytest.approx(math.log(total))
+    assert system.mode_posteriors(evidence)["mode"] == pytest.approx(expected)
+    ranked = system.map_diagnoses(evidence, k=len(labels))
+    assert [diagnosis.modes for diagnosis in ranked] == [
+        {"mode": label} for label in ranked_labels
+    ]
+    assert [diagnosis.posterior for diagnosis in ranked] == pytest.approx(
+        [expected[label] for label in ranked_labels]
+    )
+
+
 def test_noiseless_sensor_is_exact():
     m = SystemModel()
     mv = m.mode("m", ("ok", "bad"), priors=(0.9, 0.1))
