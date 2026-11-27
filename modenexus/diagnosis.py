@@ -494,7 +494,15 @@ class CompiledSystem:
     ) -> List[Diagnosis]:
         """The ``k`` most probable complete system states consistent with
         the evidence (MPE semantics: mode assignments ranked by their best
-        supporting state; see :meth:`map_diagnoses` for summed posteriors)."""
+        supporting state; see :meth:`map_diagnoses` for summed posteriors).
+
+        Zero returns an empty list without evaluating the evidence.
+        Negative limits raise ``ValueError``.
+        """
+        if k < 0:
+            raise ValueError("k must be non-negative")
+        if k == 0:
+            return []
         costs = self._conditioned_costs(evidence)
         log_z = self.log_evidence(evidence)
         if log_z == -math.inf:
@@ -531,7 +539,13 @@ class CompiledSystem:
         """Return the top ``k`` joint mode assignments by marginal mass.
 
         Requires the default ``modes_first`` compilation.
+        Zero returns an empty list without evaluating the evidence.
+        Negative limits raise ``ValueError``.
         """
+        if k < 0:
+            raise ValueError("k must be non-negative")
+        if k == 0:
+            return []
         log_w = self.log_weights_for(evidence)
         log_z = fd.log_wmc(self.circuit, log_w)
         if log_z == -math.inf:

@@ -35,8 +35,6 @@ evidence and defines concrete completion criteria.
 - [MN-02 · Constrained learning objective](constrained-learning-objective.md) —
   EM and Adam need an explicit contract for telemetry sampled conditional
   on hard constraints.
-- [MN-06 · Zero-result diagnosis queries](diagnosis-zero-result-count.md) —
-  `diagnoses(k=0)` can return one result.
 
 ## Deferred
 
@@ -44,6 +42,7 @@ None.
 
 ## Fixed
 
+- [MN-06 · Zero-result diagnosis queries](fixed/diagnosis-zero-result-count.md)
 - [MN-04 · Impossible Torch evidence marginals](fixed/torch-impossible-evidence-marginals.md)
 - [MN-05 · Duplicate categorical labels](fixed/duplicate-categorical-labels.md)
 - [CompileControl preprocessing coverage](fixed/compile-control-preprocessing-coverage.md)

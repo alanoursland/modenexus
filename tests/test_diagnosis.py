@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from modenexus import SystemModel, iff
+from modenexus import SystemModel, fd, iff
 
 
 def build_two_valve_system():
@@ -45,6 +45,35 @@ def test_fault_observation_ranking():
     # Ranked most-to-least probable.
     posts = [d.posterior for d in diags]
     assert posts == sorted(posts, reverse=True)
+
+
+@pytest.mark.parametrize("method", ["diagnoses", "map_diagnoses"])
+def test_zero_diagnosis_limit_skips_inference(method, monkeypatch):
+    system = build_two_valve_system()
+
+    def unexpected_inference(*args, **kwargs):
+        pytest.fail("A zero-limit diagnosis query entered inference")
+
+    monkeypatch.setattr(fd, "log_wmc", unexpected_inference)
+    monkeypatch.setattr(fd, "enumerate_models", unexpected_inference)
+    monkeypatch.setattr(fd, "enumerate_map", unexpected_inference)
+    assert getattr(system, method)({"flow": False}, k=0) == []
+
+
+@pytest.mark.parametrize("method", ["diagnoses", "map_diagnoses"])
+def test_negative_diagnosis_limit_is_rejected(method):
+    system = build_two_valve_system()
+    with pytest.raises(ValueError, match="k must be non-negative"):
+        getattr(system, method)({"flow": False}, k=-1)
+
+
+@pytest.mark.parametrize("method", ["diagnoses", "map_diagnoses"])
+def test_positive_diagnosis_limit_returns_top_ranked_result(method):
+    system = build_two_valve_system()
+    ranked = getattr(system, method)({"flow": False}, k=1)
+    assert [d.modes for d in ranked] == [
+        {"valve1": "ok", "valve2": "stuck_closed"}
+    ]
 
 
 def test_mode_posteriors():
