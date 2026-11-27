@@ -369,6 +369,9 @@ construction.
 In the `"logprob"` semiring, the root is log WMC. Autograd derivatives with
 respect to literal log weights give posterior literal marginals, so
 `marginals()` obtains all requested literal marginals from one backward pass.
+Rows with non-finite log WMC, including zero evidence mass, have undefined
+posteriors. `marginals()` fills those rows with NaNs and returns posterior
+probabilities for rows with finite log WMC in the same batch.
 In the `"neglog"` semiring, the root is the minimum additive cost and `mpe()`
 decodes a minimizing assignment. A leading batch dimension evaluates multiple
 weight or evidence rows through the same layered circuit.

@@ -75,6 +75,44 @@ def test_marginals_match_brute_force(seed):
             assert marg[idx].item() == pytest.approx(mass / z, rel=1e-8)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_marginals_mark_impossible_evidence_in_mixed_batch(dtype):
+    circuit = compile_cnf(CNF(2, [(1, 2)]), smooth=True)
+    tc = TorchCircuit(circuit, dtype=dtype)
+    weights = torch.tensor(
+        [
+            [0.6, 0.4, 0.8, 0.2],
+            [0.0, 1.0, 0.0, 1.0],
+            [0.0, 1.0, 0.25, 0.75],
+        ],
+        dtype=dtype,
+    ).log()
+
+    torch.testing.assert_close(
+        tc(weights),
+        torch.tensor([math.log(0.92), -math.inf, math.log(0.25)], dtype=dtype),
+    )
+    marginals = tc.marginals(weights)
+    assert marginals.shape == weights.shape
+    assert marginals[1].isnan().all()
+    torch.testing.assert_close(
+        marginals[0],
+        torch.tensor([0.6, 0.32, 0.8, 0.12], dtype=dtype) / 0.92,
+    )
+    torch.testing.assert_close(
+        marginals[2], torch.tensor([0.0, 1.0, 1.0, 0.0], dtype=dtype)
+    )
+    assert tc.marginals(weights[1]).isnan().all()
+
+
+def test_marginals_mark_unsatisfiable_circuit():
+    circuit = compile_cnf(CNF(1, [(1,), (-1,)]), smooth=True)
+    tc = TorchCircuit(circuit)
+    marginals = tc.marginals(torch.zeros(2, dtype=torch.float64))
+    assert marginals.shape == (1, 2)
+    assert marginals.isnan().all()
+
+
 @pytest.mark.parametrize("seed", range(10))
 def test_torch_mpe_matches_cpu(seed):
     rng = random.Random(500 + seed)

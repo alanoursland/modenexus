@@ -265,10 +265,11 @@ class TorchCircuit:
     def marginals(self, weights: torch.Tensor) -> torch.Tensor:
         """Posterior literal marginals, ``"logprob"`` semiring only.
 
-        For each batch row, returns a ``(B, 2n)`` tensor whose entry for
-        literal ``l`` is ``P(l | theory, weights)``.  Computed as the
-        gradient of log WMC with respect to the log literal weights — one
-        forward + one backward pass for all marginals.
+        Returns a ``(B, num_weight_slots)`` tensor indexed like ``weights``.
+        Rows with finite log WMC contain ``P(l | theory, weights)`` for
+        each literal. Rows with non-finite log WMC, including impossible
+        evidence, contain NaNs because their posterior is undefined.
+        Uses one forward and one backward pass.
         """
         if self.semiring != "logprob":
             raise ValueError("marginals require the 'logprob' semiring")
@@ -276,8 +277,9 @@ class TorchCircuit:
             weights = weights.unsqueeze(0)
         w = weights.detach().clone().requires_grad_(True)
         log_z = self.forward(w)
-        log_z.sum().backward()
-        return w.grad.detach()
+        valid = torch.isfinite(log_z)
+        torch.where(valid, log_z, 0.0).sum().backward()
+        return w.grad.detach().masked_fill(~valid[:, None], math.nan)
 
     def mpe(
         self, weights: torch.Tensor

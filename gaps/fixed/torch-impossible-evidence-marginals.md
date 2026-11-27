@@ -25,3 +25,16 @@ distribution.
 - Test a mixed batch with finite and zero evidence mass. The invalid
   row is identifiable and the valid rows retain their reference
   marginals.
+
+## Verification
+
+[`TorchCircuit.marginals()`](../../modenexus/torch_backend.py) returns
+all-NaN rows when log WMC is non-finite. The tensor shape and literal
+indexing are preserved. The [contract](../../CONTRACTS.md) documents
+how this applies to mixed batches.
+
+The [Torch regressions](../../tests/test_torch.py) compare valid rows
+against analytic values on either side of an impossible row in float32
+and float64. They also cover impossible evidence supplied as a single
+row and a structurally unsatisfiable circuit. The full suite ran with
+Anaconda Python 3.11.7 (423 passed, 1 skipped because c2d was unavailable).
