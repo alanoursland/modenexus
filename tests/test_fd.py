@@ -334,6 +334,9 @@ def test_fd_raw_clause_normalization():
     assert not fd.is_satisfiable(c_unsat)
     assert fd.model_count(c_unsat) == 0
 
+    with pytest.raises(ValueError, match="out of range"):
+        cnf.add_clause([(-1, {0})])
+
 
 @pytest.mark.parametrize("seed", range(15))
 def test_fd_binary_equivalence_with_boolean_compiler(seed):
@@ -450,8 +453,13 @@ def test_fd_signed_cnf_differential_fuzzing(seed):
     weights = random_fd_weights(rng, cnf.spec)
     expected_wmc = sum(model_weight(m, cnf.spec, weights) for m in models)
     assert fd.wmc(circuit, weights) == pytest.approx(expected_wmc, rel=1e-9)
+    log_w = [math.log(w) for w in weights]
+    if expected_wmc > 0:
+        assert fd.log_wmc(circuit, log_w) == pytest.approx(
+            math.log(expected_wmc), rel=1e-9
+        )
 
-    costs = [-math.log(w) for w in weights]
+    costs = [-lw for lw in log_w]
     enumerated = list(fd.enumerate_models(circuit, costs))
     assert len(enumerated) == len(models)
     enum_set = {

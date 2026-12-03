@@ -70,6 +70,8 @@ def _normalize_clause(
 
     merged: Dict[int, FrozenSet[int]] = {}
     for var, values in lits:
+        if not 0 <= var < spec.num_vars:
+            raise ValueError(f"variable {var} out of range for FDSpec")
         vs = frozenset(values) & spec.full(var)
         merged[var] = merged.get(var, frozenset()) | vs
     clause: List[FDLit] = []
@@ -117,6 +119,8 @@ class FDSpec:
         raise ValueError(f"bad mvlit {mvlit}")
 
     def full(self, var: int) -> FrozenSet[int]:
+        if not 0 <= var < len(self.sizes):
+            raise ValueError(f"variable {var} out of range for FDSpec")
         return frozenset(range(self.sizes[var]))
 
 
