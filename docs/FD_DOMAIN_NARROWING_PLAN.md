@@ -49,7 +49,8 @@ No public function signatures, circuit serialization formats, evaluators, or PyT
        - `inter = dmask & smask`
        - If `inter == dmask`: clause is satisfied $\rightarrow$ return `-1`.
        - If `inter == 0`: literal is falsified $\rightarrow$ omit literal.
-       - Else (`0 < inter < dmask`): keep canonical narrowed literal `(var, _mask_to_frozenset(inter))`.
+       - If `inter == smask` (`0 < inter < dmask` unchanged): because normalized clauses contain `var` at most once, the entire clause is unchanged $\rightarrow$ **return `cid` immediately** (no set allocation or `intern()` call).
+       - Else (`0 < inter < dmask` and `inter != smask`): keep canonical narrowed literal `(var, _mask_to_frozenset(inter))`.
      - Else: keep original literal from `self.table[cid]`.
    - Keep `assign_set(cids, var, val)` as a thin alias `self.reduce_set(cids, var, 1 << val)` if helpful for readability.
 
@@ -58,15 +59,15 @@ No public function signatures, circuit serialization formats, evaluators, or PyT
 1. Add `domain_gadget(self, var: int, dmask: int) -> int` on `_FDCompiler` (memoized in `self._gadget_cache`):
    - Emit `self.builder.or_([self.builder.leaf(var, val) for val in _iter_bits(dmask)])`.
 2. Upgrade `bcp(self, cids: FrozenSet[int], narrowed: Tuple[Tuple[int, int], ...])`:
-   - Seed `dom: Dict[int, int] = dict(narrowed)`.
-   - Maintain `current = cids`. (Note: clauses arriving from `root` have `narrowed = ()`; clauses arriving from `comp` were already reduced against `comp_narrowed` and then reduced by `var = val`, so all literals in `current` are already consistent with `dom` except newly created unit/empty clauses.)
+   - Precondition: all literals in `cids` are already pre-reduced against `narrowed`.
+   - Seed `dom: Dict[int, int] = dict(narrowed)` and `current = cids`.
    - Loop to fixpoint:
-     - Scan `current` via `self.cunits[cid]`:
-       - `u == ()` $\rightarrow$ return `None` (UNSAT).
-       - `u == (var, smask)` $\rightarrow$ compute `nd = dom.get(var, full_masks[var]) & smask`; if `nd == 0`, return `None`; if `nd != dom.get(var, full_masks[var])`, record `tightened[var] = nd` and `dom[var] = nd`.
-     - If `not tightened`:
-       - Note edge case: what if a unit clause `(var, smask)` already had `dom[var] <= smask` (e.g., duplicate/subsumed unit clause)? Calling `reduce_set(current, var, dom[var])` or dropping satisfied unit clauses ensures **no 1-literal clause survives in `current`**. Handle this cleanly by marking `var` for `reduce_set` whenever a unit clause on `var` is present in `current`.
-       - Break when no unit or empty clauses remain in `current`.
+     - Initialize `to_reduce: Dict[int, int] = {}`.
+     - Scan `current` via `u = self.cunits[cid]`:
+       - `if u is None: continue` (explicit `is None` check so empty tuple `()` is never skipped as falsy).
+       - `if not u: return None` (`u == ()` empty clause $\rightarrow$ UNSAT).
+       - `var, smask = u`: compute `nd = dom.get(var, full_masks[var]) & smask`; if `nd == 0`, return `None`; set `dom[var] = nd` and `to_reduce[var] = nd` (always marking `var` in `to_reduce` whenever a unit clause on `var` is present, ensuring subsumed 1-literal clauses are eliminated too).
+     - If `not to_reduce`: break (zero empty or 1-literal clauses remain in `current`).
      - For `var, nd in to_reduce.items()`:
        - `current = self.reduce_set(current, var, nd)`.
    - Compute `res_mask = 0` over `cid in current` (`res_mask |= cmasks[cid]`).
@@ -98,7 +99,7 @@ No public function signatures, circuit serialization formats, evaluators, or PyT
      - Unpack `comp_cids, comp_narrowed = comp_key`.
      - Choose `var = self.pick_var(comp_cids, comp_mask)`.
      - Increment `session.decisions += 1`.
-     - Determine `dmask` for `var` from `comp_narrowed` (default `full_masks[var]`) and `rest_narrowed = tuple((u, dm) for u, dm in comp_narrowed if u != var)`.
+     - Extract `(dmask, rest_narrowed)` in a single scan over `comp_narrowed` (fast path `(full_masks[var], ())` when `not comp_narrowed`).
      - Build `branches = [(val, (self.reduce_set(comp_cids, var, 1 << val), rest_narrowed)) for val in _iter_bits(dmask)]`.
      - Push `("finish_comp", comp_key, var, branches)`.
      - For `_, sub_state` in `branches`: if `sub_state not in memo`, push `("visit", sub_state)`.
@@ -118,11 +119,11 @@ Add explicit tests covering every invariant and trap from Section 4A:
 2. `test_fd_component_cache_narrowed_domain_no_collision`:
    - 3-variable formula over $z \in \{0, 1\}, v \in \{0, 1, 2\}, w \in \{0, 1\}$ where `z = 0` narrows $D^*(v) = \{0, 1\}$ with residual $(v \in \{0\}) \lor (w \in \{1\})$ (count 3) and `z = 1` leaves $D^*(v) = \{0, 1, 2\}$ with identical residual clause (count 4); assert total `model_count == 7` (neither `6` nor `8`).
 3. `test_fd_multistep_nonsingleton_fixpoint_zero_decisions`:
-   - Multi-step chain over 4-valued variables where unary narrowing shrinks $x$ to $\{0, 1\}$, falsifies $(x \in \{2, 3\})$ to shrink $y$ to $\{1, 2\}$, satisfies $(y \in \{0, 1, 2\}) \lor \dots$, and narrows $z$—asserting `stats.decisions == 0` via `CompileControl(progress=...)` for both SAT and UNSAT variants.
+   - Multi-step chain over 4-valued variables where unary narrowing shrinks $x$ to $\{0, 1\}$, falsifies $(x \in \{2, 3\})$ to shrink $y$ to $\{1, 2\}$, satisfies $(y \in \{0, 1, 2\}) \lor \dots$, and narrows $z$—asserting `stats.decisions == 0` via `CompileControl(progress=...)` for both SAT and mid-fixpoint empty-clause (`()`) UNSAT variants.
 4. `test_fd_raw_clause_normalization`:
    - Directly populate `cnf.clauses` with unmerged duplicate variables `((v, frozenset({0})), (v, frozenset({1})), (w, frozenset({0})))` alongside `((v, frozenset({0, 1})),)` and verify `(w = 1)` models are preserved (`model_count == 4` for $D_0(v)=\{0,1,2\}, D_0(w)=\{0,1\}$).
 5. `test_fd_binary_equivalence_with_boolean_compiler`:
-   - Cross-check randomized binary `FDCnf` instances (`|D_0(v)| = 2`) against `modenexus.compile_cnf` on model counts, WMC, MPE, and decision counts under fixed `var_order`.
+   - Cross-check randomized binary `FDCnf` instances (`|D_0(v)| = 2`) against `modenexus.compile_cnf` unconditionally on `model_count`, `wmc`, and `mpe`, and assert exact `decisions` parity under fixed `var_order` on ternary/cyclic instances that do not trigger `compile_cnf`'s acyclic unary/binary tree-DP fast path.
 
 ### Phase 6 — Randomized Differential Fuzzing (`tests/test_fd.py`)
 

@@ -69,21 +69,26 @@ In general signed-CNF theory, cache keys may hold original clauses plus $D$. In 
 
 ### 3.3 Fixpoint Loop & Confluence
 
+**Precondition (`bcp` input invariant):** Whenever `bcp(cids, narrowed_in)` is invoked inside `solve()`, every literal `(u, S)` in `cids` is **already reduced** against `narrowed_in` ($0 < |S| < |D(u)|$):
+- At the root `visit`, `narrowed_in == ()`, so normalized input clauses trivially satisfy $0 < |S| < |D_0(u)|$.
+- At a child `visit` spawned by `comp`, `comp_cids` was post-fixpoint under `comp_narrowed`, and `reduce_set(comp_cids, var, 1 << val)` only removes `var` (or drops satisfied clauses) without altering any other literal `(u, S)`—at most exposing `(u, S)` as a new 1-literal unit clause with $S \subsetneq D(u)$, which the first fixpoint scan immediately processes.
+
 Starting from `(cids, narrowed_in)`:
 
-1. Initialize sparse map `dom: Dict[int, int]` from `narrowed_in` (defaulting to `full_masks[v]` for unnarrowed variables). If `narrowed_in` is non-empty and any clause in `cids` has not yet been reduced against `dom`, reduce touched clauses first.
-2. Loop while `cids` contains any empty clause (`()`) or 1-literal clause `(v, smask)`:
-   - If `()` is present: return **UNSAT**.
-   - Collect all unit clauses `(v, smask)` in `cids`:
-     - Intersect `new_dmask = dom.get(v, full_masks[v]) & smask`.
-     - If `new_dmask == 0`: return **UNSAT**.
-     - Record `dom[v] = new_dmask` for every tightened `v`.
-   - For each variable `v` whose `dom[v]` shrank in this round, reduce all clauses in `cids & by_var[v]` against `dom[v]`:
-     - Clauses with `dmask & smask == dmask` (including the unit clause itself!) drop out (`-1`).
-     - Clauses with `dmask & smask == 0` lose literal `v` (potentially creating `()` or new unit clauses for the next iteration).
-     - Clauses with `0 < (dmask & smask) < dmask` intern with narrowed literal `(v, dmask & smask)`.
+1. Initialize sparse map `dom: Dict[int, int] = dict(narrowed_in)` (defaulting to `full_masks[v]` for unnarrowed variables) and `current = cids`.
+2. Loop while `current` contains any empty clause or 1-literal clause:
+   - Scan `cid in current` via `u = self.cunits[cid]`:
+     - **`if u is None: continue`** ($\ge 2$ literals; note explicit `is None` guard so empty tuple `()` is never skipped as falsy).
+     - **`if not u: return None`** (`u == ()`, empty clause $\rightarrow$ **UNSAT**).
+     - Otherwise `var, smask = u`: compute `nd = dom.get(var, full_masks[var]) & smask`. If `nd == 0`, return **UNSAT**. Update `dom[var] = nd` and record `to_reduce[var] = nd` (always marking `var` in `to_reduce` even when `nd` did not shrink, so subsumed unit clauses with $D(v) \subseteq S$ are guaranteed to be stripped from `current`).
+   - If `not to_reduce`: break (fixpoint reached; zero empty or 1-literal clauses remain in `current`).
+   - For each `var, nd` in `to_reduce.items()`, set `current = self.reduce_set(current, var, nd)`:
+     - Clauses with `inter == nd` (including all unit clauses on `var`) drop out (`-1`).
+     - Clauses with `inter == 0` lose literal `var` (potentially creating `()` or new unit clauses for the next iteration).
+     - Clauses with `0 < inter < nd` and **`inter == smask`** return `cid` immediately with zero allocation or interning (since each variable occurs at most once per normalized clause).
+     - Clauses with `0 < inter < nd` and `inter != smask` intern with narrowed literal `(var, inter)`.
 3. At fixpoint:
-   - Every surviving clause in `residual` has **at least 2 literals**, and every literal `(v, smask)` satisfies `0 < smask < dom[v]`.
+   - Every surviving clause in `residual` (`current`) has **at least 2 literals**, and every literal `(v, smask)` satisfies `0 < smask < dom[v]`.
    - Every variable $v$ in `dom` satisfies $1 \le |D^*(v)| < |D_0(v)|$.
 
 **Termination & Confluence:** Each round strictly decreases $\sum_{v \in V} |D(v)|$, terminating in at most $\sum_v (|D_0(v)| - 1)$ domain-tightening steps. Because set intersection is monotone, associative, and commutative, and clause satisfaction/falsification is monotone under shrinking $D$, the fixpoint $(D^*, \mathcal{F}^*)$ is unique (Church–Rosser) regardless of iteration order. When $|D_0(v)| \le 2$ for all $v$, every strict non-empty subset has size 1, so the fixpoint specializes identically to singleton BCP.
@@ -143,7 +148,7 @@ At a `comp` frame for `comp_key = (comp_cids, comp_narrowed)` with `comp_mask`:
 
 1. Choose `var = self.pick_var(comp_cids, comp_mask)`. Because `comp_cids` is post-fixpoint, $|D^*(var)| \ge 2$ holds unconditionally.
 2. Increment `self.session.decisions += 1` (only genuine `comp` branches count as decisions; BCP narrowings and detached-gadget emissions count as `0` decisions).
-3. Look up `dmask = dict(comp_narrowed).get(var, self.full_masks[var])` and iterate **only over set bits `val` of `dmask`**.
+3. Extract `(dmask, rest_narrowed)` in a **single pass** over `comp_narrowed` (with fast path `(self.full_masks[var], ())` when `not comp_narrowed`), and iterate **only over set bits `val` of `dmask`**.
 4. For each allowed `val`:
    - Compute `sub_cids = self.reduce_set(comp_cids, var, 1 << val)`.
    - Form `sub_state = (sub_cids, rest_narrowed)` where `rest_narrowed` drops `var`.
@@ -156,8 +161,10 @@ At a `comp` frame for `comp_key = (comp_cids, comp_narrowed)` with `comp_mask`:
    ```
    Every surviving child of `b.or_` asserts a distinct `leaf(var, val)`, preserving syntactic determinism (`FDCircuit.is_deterministic()`).
 
-### 4.5 Invariant 4 — Query, Smoothing, Marginal-MAP & Torch Compatibility
+### 4.5 Invariant 4 — Entry Path, Query, Smoothing, Marginal-MAP & Torch Compatibility
 
+- **`_compile_fd()` root path:** Aside from returning `FALSE` when an empty clause `()` is already present after normalization, `_compile_fd()` has **no early-exit shortcuts** that bypass `_FDCompiler.solve()`. In particular, 0-clause, 1-clause, and unit-only formulas (such as a single non-singleton unit clause `(v, {0, 1})`) always run through `solve()` $\rightarrow$ `bcp()` $\rightarrow$ `finish_set`, guaranteeing detached gadgets $G(v, D^*(v))$ are emitted.
+- **Shared `self.memo` across `visit` and `comp`:** Storing both `visit` states `(cids, narrowed)` and `comp` states `(comp_cids, comp_narrowed)` in one dictionary is sound: `comp_key == state` occurs if and only if `state` is already a post-fixpoint single component with zero singletons and zero detached variables, in which case `finish_set` wraps `[memo[comp_key]]` via `b.and_([x]) == x`.
 - **`FDCircuit.smooth()`:** Detached narrowed variables already mention $v$ via $G(v, D^*(v))$; completely unconstrained variables ($D^*(v) = D_0(v)$ and $v \notin \operatorname{vars}(\mathcal{F}^*)$) remain unmentioned until `smooth()` pads them with full-domain gadgets $\bigvee_{x \in D_0(v)} (v = x)$.
 - **Counting, WMC, `log_wmc`, MPE, `enumerate_models`, `sample`, `TorchCircuit`:** Operate purely on `FDCircuit` arrays (`AND`, `OR`, `LIT`, `TRUE`, `FALSE`), which are unchanged.
 - **Marginal MAP (`fd.enumerate_map`):** `enumerate_map` checks that every `OR` node whose subtree mentions a `map_vars` variable asserts at least one common `map_vars` variable across all its children. Both narrowed `comp` `OR` nodes (`var` asserted on every branch) and detached gadgets $G(v, D^*(v))$ (`v` asserted on every leaf child) satisfy this check directly.

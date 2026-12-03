@@ -102,6 +102,16 @@ component caching:
 - cached residual problems share circuit nodes;
 - requesting smoothing makes the output suitable for counting evaluators.
 
+In the finite-domain compiler, unit propagation performs signed-CNF domain
+narrowing to fixpoint: single-literal set clauses intersect with a variable's
+allowed domain even when more than one value remains, stripping falsified
+literals and dropping satisfied clauses. Detached narrowed variables emit
+deterministic domain gadgets, active narrowed domains participate in component
+cache keys and restrict branching to surviving values, and domain-narrowing
+deductions count as zero search decisions under `CompileControl`. Raw FD
+clauses are normalized at compiler entry so each variable appears at most once
+per clause.
+
 The default Boolean compiler has a specialized tree-DP path for acyclic
 unary/binary CNF. On that path, work and output size are linear in the primal
 forest. Cyclic or wider theories use the general component-caching compiler.

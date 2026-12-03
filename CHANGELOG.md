@@ -27,6 +27,13 @@ Notable user-facing changes are recorded here for inclusion in release notes.
 
 ### Performance
 
+- `compile_fd()` now performs signed-CNF domain-narrowing unit propagation to
+  fixpoint instead of singleton-only BCP. Multi-value unary restrictions
+  intersect allowed variable domains, satisfy subsumed clauses, strip falsified
+  literals before component splitting, emit deterministic gadgets when narrowed
+  variables detach, key component caches on active narrowed domains, and branch
+  strictly over surviving domain values. Raw FD clauses are also normalized
+  defensively at compiler entry.
 - Finite-domain formula encoding reuses shared subexpressions, avoiding
   repeated traversal in formulas such as a folded XOR.
 - Sped up FD compilation roughly 4x on large chained/temporal theories by

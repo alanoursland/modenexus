@@ -19,6 +19,66 @@ from .kbest import _NodeStream
 
 FDLit = Tuple[int, FrozenSet[int]]  # (var, allowed value indices)
 FDClause = Tuple[FDLit, ...]
+FDNarrowed = Tuple[Tuple[int, int], ...]  # sorted (var, domain_bitmask)
+FDStateKey = Tuple[FrozenSet[int], FDNarrowed]
+
+
+def _iter_bits(mask: int) -> Iterator[int]:
+    while mask:
+        lsb = mask & -mask
+        yield lsb.bit_length() - 1
+        mask ^= lsb
+
+
+def _set_to_mask(values: Iterable[int]) -> int:
+    mask = 0
+    for val in values:
+        mask |= 1 << val
+    return mask
+
+
+def _mask_to_frozenset(mask: int) -> FrozenSet[int]:
+    return frozenset(_iter_bits(mask))
+
+
+def _normalize_clause(
+    spec: "FDSpec", lits: Iterable[Tuple[int, Iterable[int]]]
+) -> Optional[FDClause]:
+    """Normalize a signed FD clause: union duplicate variables, drop empty
+    literals, and return ``None`` if tautological or ``()`` if contradictory."""
+    if isinstance(lits, tuple):
+        prev_var = -1
+        already_normal = True
+        for item in lits:
+            if not (isinstance(item, tuple) and len(item) == 2):
+                already_normal = False
+                break
+            var, vs = item
+            if not (
+                isinstance(var, int)
+                and 0 <= var < spec.num_vars
+                and var > prev_var
+                and isinstance(vs, frozenset)
+                and 0 < len(vs) < spec.sizes[var]
+                and all(isinstance(v, int) and 0 <= v < spec.sizes[var] for v in vs)
+            ):
+                already_normal = False
+                break
+            prev_var = var
+        if already_normal:
+            return lits
+
+    merged: Dict[int, FrozenSet[int]] = {}
+    for var, values in lits:
+        vs = frozenset(values) & spec.full(var)
+        merged[var] = merged.get(var, frozenset()) | vs
+    clause: List[FDLit] = []
+    for var, vs in sorted(merged.items()):
+        if vs == spec.full(var):
+            return None  # tautology
+        if vs:
+            clause.append((var, vs))
+    return tuple(clause)
 
 
 class FDSpec:
@@ -80,17 +140,9 @@ class FDCnf:
         """Add a disjunction of ``(var, values)`` literals.  Same-variable
         literals are unioned; a literal covering the full domain makes the
         clause a tautology (dropped); empty-set literals are dropped."""
-        merged: Dict[int, FrozenSet[int]] = {}
-        for var, values in lits:
-            vs = frozenset(values) & self.spec.full(var)
-            merged[var] = merged.get(var, frozenset()) | vs
-        clause: List[FDLit] = []
-        for var, vs in sorted(merged.items()):
-            if vs == self.spec.full(var):
-                return  # tautology
-            if vs:
-                clause.append((var, vs))
-        self.clauses.append(tuple(clause))
+        norm = _normalize_clause(self.spec, lits)
+        if norm is not None:
+            self.clauses.append(norm)
 
     # -- reference semantics (exponential; tests and tiny problems) ----
     def satisfied_by(self, assignment: Sequence[int]) -> bool:
@@ -363,13 +415,13 @@ class FDBuilder:
 
 
 # ----------------------------------------------------------------------
-# Compilation: exhaustive d-way DPLL with components and caching.
+# Compilation: exhaustive d-way DPLL with domain-narrowing BCP,
+# components, and caching.
 #
-# Clauses are interned to integer ids: residual states are frozensets of
-# ints (cheap to hash at every search node), per-clause conditioning
-# results are memoized globally in `_assign_cache`, and clauses untouched
-# by an assignment keep their id without being rescanned.  This is where
-# the compile-time constants live — the search itself is unchanged.
+# Clauses are interned to integer ids: residual states pair a frozenset
+# of clause ids with any active non-singleton narrowed variable domains,
+# per-clause domain reductions are memoized globally in `_reduce_cache`,
+# and clauses untouched by a domain update keep their id without rescan.
 # ----------------------------------------------------------------------
 class _FDCompiler:
     def __init__(
@@ -379,27 +431,30 @@ class _FDCompiler:
         self.var_order = var_order
         self.session = session
         self.builder = FDBuilder(cnf.spec)
+        self.full_masks: List[int] = [(1 << s) - 1 for s in cnf.spec.sizes]
         self.table: List[FDClause] = []
+        self.clit_masks: List[Tuple[Tuple[int, int], ...]] = []
         self.cvars: List[frozenset] = []
         # per-clause variable bitmask (bit v set iff var v occurs) and
-        # unit summary: () for the empty clause, (var, val) for a forcing
-        # unit, None otherwise. Both are read in the solver's hot loops,
-        # where integer bit tests beat set membership and re-inspection.
+        # unit summary: () for the empty clause, (var, smask) for any
+        # 1-literal clause (singleton or multi-value), None otherwise.
         self.cmasks: List[int] = []
         self.cunits: List[Optional[Tuple[int, int]]] = []
-        # var -> set of interned clause ids mentioning it, so assign_set
+        # var -> set of interned clause ids mentioning it, so reduce_set
         # can separate touched from untouched clauses with C-speed set
         # intersection instead of a per-clause Python loop
         self.by_var: Dict[int, set] = {}
         self.index: Dict[FDClause, int] = {}
-        # (clause id, var, val) -> new clause id, or -1 when satisfied
-        self._assign_cache: Dict[Tuple[int, int, int], int] = {}
-        self.memo: Dict[FrozenSet[int], int] = {}
+        # (clause id, var, dmask) -> new clause id, or -1 when satisfied
+        self._reduce_cache: Dict[Tuple[int, int, int], int] = {}
+        self._fset_cache: Dict[int, FrozenSet[int]] = {}
+        self._gadget_cache: Dict[Tuple[int, int], int] = {}
+        self.memo: Dict[FDStateKey, int] = {}
 
     @property
     def cache_entries(self) -> int:
-        """Total entries across residual, conditioning, and clause caches."""
-        return len(self.memo) + len(self._assign_cache) + len(self.index)
+        """Total entries across residual, reduction, and clause caches."""
+        return len(self.memo) + len(self._reduce_cache) + len(self.index)
 
     def intern(self, clause: FDClause) -> int:
         cid = self.index.get(clause)
@@ -407,44 +462,66 @@ class _FDCompiler:
             cid = len(self.table)
             self.table.append(clause)
             self.cvars.append(frozenset(var for var, _ in clause))
+            lit_masks: List[Tuple[int, int]] = []
             mask = 0
             by_var = self.by_var
-            for var, _ in clause:
+            for var, vs in clause:
+                smask = _set_to_mask(vs)
+                lit_masks.append((var, smask))
                 mask |= 1 << var
                 by_var.setdefault(var, set()).add(cid)
+            self.clit_masks.append(tuple(lit_masks))
             self.cmasks.append(mask)
             if not clause:
                 self.cunits.append(())
-            elif len(clause) == 1 and len(clause[0][1]) == 1:
-                var, vs = clause[0]
-                (val,) = vs
-                self.cunits.append((var, val))
+            elif len(clause) == 1:
+                self.cunits.append(lit_masks[0])
             else:
                 self.cunits.append(None)
             self.index[clause] = cid
         return cid
 
-    def assign_clause(self, cid: int, var: int, val: int) -> int:
-        if var not in self.cvars[cid]:
+    def reduce_clause(self, cid: int, var: int, dmask: int) -> int:
+        if not (self.cmasks[cid] >> var & 1):
             return cid
-        key = (cid, var, val)
-        r = self._assign_cache.get(key)
+        key = (cid, var, dmask)
+        r = self._reduce_cache.get(key)
         if r is None:
+            clause = self.table[cid]
+            lit_masks = self.clit_masks[cid]
             keep: List[FDLit] = []
             satisfied = False
-            for cvar, vs in self.table[cid]:
+            unchanged = False
+            for idx, (cvar, smask) in enumerate(lit_masks):
                 if cvar == var:
-                    if val in vs:
+                    inter = dmask & smask
+                    if inter == dmask:
                         satisfied = True
                         break
+                    if inter == smask:
+                        # Normalized clauses contain ``var`` at most once, so
+                        # an unchanged active literal leaves ``cid`` intact.
+                        unchanged = True
+                        break
+                    if inter:
+                        fset = self._fset_cache.get(inter)
+                        if fset is None:
+                            fset = _mask_to_frozenset(inter)
+                            self._fset_cache[inter] = fset
+                        keep.append((var, fset))
                 else:
-                    keep.append((cvar, vs))
-            r = -1 if satisfied else self.intern(tuple(keep))
-            self._assign_cache[key] = r
+                    keep.append(clause[idx])
+            if satisfied:
+                r = -1
+            elif unchanged:
+                r = cid
+            else:
+                r = self.intern(tuple(keep))
+            self._reduce_cache[key] = r
         return r
 
-    def assign_set(
-        self, cids: FrozenSet[int], var: int, val: int
+    def reduce_set(
+        self, cids: FrozenSet[int], var: int, dmask: int
     ) -> FrozenSet[int]:
         # Most clauses do not mention ``var``: separate the touched few
         # with one C-speed intersection and carry the rest wholesale.
@@ -454,40 +531,84 @@ class _FDCompiler:
         touched = cids & watchers
         if not touched:
             return cids
-        assign_clause = self.assign_clause
+        reduce_clause = self.reduce_clause
         out = set(cids - touched)
         add = out.add
         for cid in touched:
-            r = assign_clause(cid, var, val)
+            r = reduce_clause(cid, var, dmask)
             if r >= 0:
                 add(r)
         return frozenset(out)
 
+    def assign_set(
+        self, cids: FrozenSet[int], var: int, val: int
+    ) -> FrozenSet[int]:
+        return self.reduce_set(cids, var, 1 << val)
+
+    def domain_gadget(self, var: int, dmask: int) -> int:
+        key = (var, dmask)
+        g = self._gadget_cache.get(key)
+        if g is None:
+            b = self.builder
+            g = b.or_([b.leaf(var, val) for val in _iter_bits(dmask)])
+            self._gadget_cache[key] = g
+        return g
+
     def bcp(
-        self, cids: FrozenSet[int]
-    ) -> Tuple[Optional[Dict[int, int]], FrozenSet[int]]:
-        assigned: Dict[int, int] = {}
+        self, cids: FrozenSet[int], narrowed: FDNarrowed = ()
+    ) -> Optional[
+        Tuple[Dict[int, int], List[Tuple[int, int]], FDNarrowed, FrozenSet[int]]
+    ]:
+        """Signed-CNF domain-narrowing fixpoint.
+
+        Precondition: every literal in ``cids`` is already pre-reduced
+        against ``narrowed``. Returns ``(singletons, detached,
+        active_narrowed, residual)`` or ``None`` on contradiction.
+        """
+        dom: Dict[int, int] = dict(narrowed) if narrowed else {}
         current = cids
         cunits = self.cunits
+        full_masks = self.full_masks
         while True:
-            forced: Dict[int, int] = {}
+            to_reduce: Dict[int, int] = {}
             for cid in current:
                 u = cunits[cid]
                 if u is None:
                     continue
-                if not u:  # the empty clause
-                    return None, frozenset()
-                var, val = u
-                if forced.get(var, val) != val:
-                    return None, frozenset()
-                forced[var] = val
-            if not forced:
-                return assigned, current
-            for var, val in forced.items():
-                if assigned.get(var, val) != val:
-                    return None, frozenset()
-                assigned[var] = val
-                current = self.assign_set(current, var, val)
+                if not u:  # u == (): the empty clause
+                    return None
+                var, smask = u
+                cur_dom = to_reduce.get(var)
+                if cur_dom is None:
+                    cur_dom = dom.get(var, full_masks[var])
+                nd = cur_dom & smask
+                if not nd:
+                    return None
+                to_reduce[var] = nd
+            if not to_reduce:
+                break
+            for var, nd in to_reduce.items():
+                dom[var] = nd
+                current = self.reduce_set(current, var, nd)
+
+        if not dom:
+            return {}, [], (), current
+        res_mask = 0
+        cmasks = self.cmasks
+        for cid in current:
+            res_mask |= cmasks[cid]
+        singletons: Dict[int, int] = {}
+        detached: List[Tuple[int, int]] = []
+        active: List[Tuple[int, int]] = []
+        for var in sorted(dom):
+            dmask = dom[var]
+            if dmask & (dmask - 1) == 0:
+                singletons[var] = dmask.bit_length() - 1
+            elif (res_mask >> var) & 1:
+                active.append((var, dmask))
+            else:
+                detached.append((var, dmask))
+        return singletons, detached, tuple(active) if active else (), current
 
     def split(
         self, cids: FrozenSet[int]
@@ -585,73 +706,115 @@ class _FDCompiler:
         """Iterative (explicit-stack) version of the exhaustive search —
         no Python recursion, so circuit depth is unbounded by the
         interpreter's recursion limit.  Frames: ``visit`` runs
-        BCP/decomposition for a clause set; ``comp`` branches a
-        component on a variable; ``finish_*`` combine memoized results
-        (pushed below their dependencies, LIFO order resolves them)."""
+        BCP/decomposition for a ``(cids, narrowed)`` state; ``comp``
+        branches a component on a variable over its allowed domain;
+        ``finish_*`` combine memoized results (pushed below their
+        dependencies, LIFO order resolves them)."""
         b = self.builder
         memo = self.memo
-        stack: List[Tuple] = [("visit", root)]
+        full_masks = self.full_masks
+        root_state: FDStateKey = (root, ())
+        stack: List[Tuple] = [("visit", root_state)]
         while stack:
             if self.session is not None:
                 self.session.check(len(b.kinds), self.cache_entries)
             frame = stack.pop()
             tag = frame[0]
             if tag == "visit":
-                cids = frame[1]
-                if cids in memo:
+                state: FDStateKey = frame[1]
+                if state in memo:
                     if self.session is not None:
                         self.session.cache_hits += 1
                     continue
-                assigned, residual = self.bcp(cids)
-                if assigned is None:
-                    memo[cids] = b.false()
+                cids, narrowed = state
+                bcp_res = self.bcp(cids, narrowed)
+                if bcp_res is None:
+                    memo[state] = b.false()
                     continue
+                singletons, detached, active_narrowed, residual = bcp_res
                 comps = self.split(residual)
                 if self.session is not None:
                     self.session.components += len(comps)
+                comp_items: List[Tuple[FDStateKey, int]] = []
+                for comp_cids, comp_mask in comps:
+                    if active_narrowed:
+                        comp_narrowed = tuple(
+                            (v, dm)
+                            for v, dm in active_narrowed
+                            if (comp_mask >> v) & 1
+                        )
+                    else:
+                        comp_narrowed = ()
+                    comp_items.append(((comp_cids, comp_narrowed), comp_mask))
                 stack.append(
-                    ("finish_set", cids, assigned, [c for c, _ in comps])
+                    (
+                        "finish_set",
+                        state,
+                        singletons,
+                        detached,
+                        [ck for ck, _ in comp_items],
+                    )
                 )
-                for comp, comp_mask in comps:
-                    if comp not in memo:
-                        stack.append(("comp", comp, comp_mask))
+                for comp_key, comp_mask in comp_items:
+                    if comp_key not in memo:
+                        stack.append(("comp", comp_key, comp_mask))
                     elif self.session is not None:
                         self.session.cache_hits += 1
             elif tag == "comp":
-                comp = frame[1]
-                if comp in memo:
+                comp_key = frame[1]
+                if comp_key in memo:
                     if self.session is not None:
                         self.session.cache_hits += 1
                     continue
-                var = self.pick_var(comp, frame[2])
+                comp_cids, comp_narrowed = comp_key
+                var = self.pick_var(comp_cids, frame[2])
                 if self.session is not None:
                     self.session.decisions += 1
-                subsets = [
-                    self.assign_set(comp, var, val)
-                    for val in range(self.spec.sizes[var])
+                if not comp_narrowed:
+                    dmask = full_masks[var]
+                    rest_narrowed: FDNarrowed = ()
+                else:
+                    dmask = full_masks[var]
+                    rest_list: List[Tuple[int, int]] = []
+                    for u, dm in comp_narrowed:
+                        if u == var:
+                            dmask = dm
+                        else:
+                            rest_list.append((u, dm))
+                    rest_narrowed = tuple(rest_list) if rest_list else ()
+                branches: List[Tuple[int, FDStateKey]] = [
+                    (
+                        val,
+                        (
+                            self.reduce_set(comp_cids, var, 1 << val),
+                            rest_narrowed,
+                        ),
+                    )
+                    for val in _iter_bits(dmask)
                 ]
-                stack.append(("finish_comp", comp, var, subsets))
-                for sub in subsets:
-                    if sub not in memo:
-                        stack.append(("visit", sub))
+                stack.append(("finish_comp", comp_key, var, branches))
+                for _, sub_state in branches:
+                    if sub_state not in memo:
+                        stack.append(("visit", sub_state))
             elif tag == "finish_comp":
-                _, comp, var, subsets = frame
-                if comp not in memo:
-                    memo[comp] = b.or_(
+                _, comp_key, var, branches = frame
+                if comp_key not in memo:
+                    memo[comp_key] = b.or_(
                         [
-                            b.and_([b.leaf(var, val), memo[sub]])
-                            for val, sub in enumerate(subsets)
+                            b.and_([b.leaf(var, val), memo[sub_state]])
+                            for val, sub_state in branches
                         ]
                     )
             else:  # finish_set
-                _, cids, assigned, comps = frame
+                _, state, singletons, detached, comp_keys = frame
                 parts = [
-                    b.leaf(var, val)
-                    for var, val in sorted(assigned.items())
+                    b.leaf(var, val) for var, val in singletons.items()
                 ]
-                parts.extend(memo[comp] for comp in comps)
-                memo[cids] = b.and_(parts)
-        return memo[root]
+                for var, dm in detached:
+                    parts.append(self.domain_gadget(var, dm))
+                parts.extend(memo[ck] for ck in comp_keys)
+                memo[state] = b.and_(parts)
+        return memo[root_state]
 
 
 def compile_fd(
@@ -677,25 +840,41 @@ def _compile_fd(
     heuristic: str,
     session: Optional[_CompileSession],
 ) -> FDCircuit:
-    if var_order is None and heuristic == "minfill":
-        var_order = minfill_order(cnf)
-    elif var_order is None and heuristic == "dtree":
-        var_order = dtree_order(cnf)
-    elif var_order is None and heuristic != "dynamic":
+    if var_order is None and heuristic not in ("dynamic", "minfill", "dtree"):
         raise ValueError(f"unknown heuristic {heuristic!r}")
     spec = cnf.spec
     if session is not None:
         session.phase = "compile"
         session.check(0, 0, force=True)
-    if any(clause == () for clause in cnf.clauses):
+
+    norm_clauses: List[FDClause] = []
+    unsat = False
+    for raw in cnf.clauses:
+        norm = _normalize_clause(spec, raw)
+        if norm is None:
+            continue
+        if norm == ():
+            unsat = True
+            break
+        norm_clauses.append(norm)
+
+    if unsat:
         b = FDBuilder(spec)
         circuit = b.finish(b.false())
         if session is not None:
             session.check(len(circuit), 0)
             session.finish(len(circuit), 0)
         return circuit
-    comp = _FDCompiler(cnf, var_order, session=session)
-    root_clauses = frozenset(comp.intern(c) for c in cnf.clauses)
+
+    norm_cnf = FDCnf(spec)
+    norm_cnf.clauses = norm_clauses
+    if var_order is None and heuristic == "minfill":
+        var_order = minfill_order(norm_cnf)
+    elif var_order is None and heuristic == "dtree":
+        var_order = dtree_order(norm_cnf)
+
+    comp = _FDCompiler(norm_cnf, var_order, session=session)
+    root_clauses = frozenset(comp.intern(c) for c in norm_clauses)
     if session is not None:
         session.check(0, comp.cache_entries)
     root = comp.solve(root_clauses)

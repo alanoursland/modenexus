@@ -164,3 +164,323 @@ def test_fd_set_literal_thresholds():
     cnf.add_clause([(level, {0, 1})])
     circuit = fd.compile_fd(cnf, smooth=True)
     assert fd.model_count(circuit) == 2
+
+
+
+def _compile_with_stats(cnf, **kwargs):
+    snapshots = []
+    ctrl = fd.CompileControl(progress=snapshots.append)
+    circuit = fd.compile_fd(cnf, control=ctrl, **kwargs)
+    assert snapshots and snapshots[-1].complete
+    return circuit, snapshots[-1]
+
+
+def test_fd_detached_narrowed_variable_root_and_midtree():
+    # 1. Root detached narrowed variable: single non-singleton unit clause.
+    cnf1 = fd.FDCnf()
+    v = cnf1.spec.add_var(4)
+    cnf1.add_clause([(v, {0, 1})])
+    c1, st1 = _compile_with_stats(cnf1, smooth=True)
+    assert st1.decisions == 0
+    assert c1.is_decomposable()
+    assert c1.is_deterministic()
+    assert c1.is_smooth()
+    assert fd.model_count(c1) == 2
+    got1 = {
+        tuple(a[i] for i in range(cnf1.spec.num_vars))
+        for _, a in fd.enumerate_models(c1, [0.0] * cnf1.spec.total)
+    }
+    assert got1 == {(0,), (1,)}
+
+    # 2. Mid-tree detachment when branching on w=1 satisfies v's last clause.
+    cnf2 = fd.FDCnf()
+    v = cnf2.spec.add_var(4)
+    w = cnf2.spec.add_var(2)
+    cnf2.add_clause([(v, {0, 1})])
+    cnf2.add_clause([(v, {0}), (w, {1})])
+    c2, st2 = _compile_with_stats(cnf2, var_order=[w, v], smooth=True)
+    assert st2.decisions == 1
+    assert c2.is_decomposable()
+    assert c2.is_deterministic()
+    assert c2.is_smooth()
+    assert fd.model_count(c2) == 3
+    got2 = {
+        (a[v], a[w])
+        for _, a in fd.enumerate_models(c2, [0.0] * cnf2.spec.total)
+    }
+    assert got2 == set(cnf2.models()) == {(0, 0), (0, 1), (1, 1)}
+
+    # Verify Marginal MAP works when detached variable is non-MAP or MAP.
+    log_w = [0.0] * cnf2.spec.total
+    map_w = list(fd.enumerate_map(c2, log_w, [w]))
+    assert [(a[w], round(math.exp(-cost))) for cost, a in map_w] == [
+        (1, 2),
+        (0, 1),
+    ]
+    map_wv = list(fd.enumerate_map(c2, log_w, [w, v]))
+    assert len(map_wv) == 3
+
+    # 3. Detachment via falsified literal severing v from an active clause.
+    cnf3 = fd.FDCnf()
+    v = cnf3.spec.add_var(4)
+    w = cnf3.spec.add_var(2)
+    u = cnf3.spec.add_var(2)
+    cnf3.add_clause([(v, {0, 1})])
+    cnf3.add_clause([(v, {2, 3}), (w, {0}), (u, {1})])
+    c3, st3 = _compile_with_stats(cnf3, smooth=True)
+    assert st3.decisions == 1
+    assert c3.is_decomposable()
+    assert c3.is_deterministic()
+    assert fd.model_count(c3) == 6
+    got3 = {
+        (a[v], a[w], a[u])
+        for _, a in fd.enumerate_models(c3, [0.0] * cnf3.spec.total)
+    }
+    assert got3 == set(cnf3.models())
+
+
+def test_fd_component_cache_narrowed_domain_no_collision():
+    cnf = fd.FDCnf()
+    z = cnf.spec.add_var(2)  # {0, 1}
+    v = cnf.spec.add_var(3)  # {0, 1, 2}
+    w = cnf.spec.add_var(2)  # {0, 1}
+    # z=0 narrows v to {0, 1} (residual count 3); z=1 leaves v at {0, 1, 2} (residual count 4).
+    cnf.add_clause([(z, {1}), (v, {0, 1})])
+    cnf.add_clause([(v, {0}), (w, {1})])
+
+    for order in ([z, v, w], [z, w, v]):
+        circuit = fd.compile_fd(cnf, var_order=order, smooth=True)
+        assert circuit.is_decomposable()
+        assert circuit.is_deterministic()
+        assert circuit.is_smooth()
+        assert fd.model_count(circuit) == 7
+        got = {
+            (a[z], a[v], a[w])
+            for _, a in fd.enumerate_models(circuit, [0.0] * cnf.spec.total)
+        }
+        assert got == set(cnf.models())
+
+
+def test_fd_multistep_nonsingleton_fixpoint_zero_decisions():
+    # Multi-step non-singleton narrowing chain: SAT with 0 search decisions.
+    cnf = fd.FDCnf()
+    x = cnf.spec.add_var(4)
+    y = cnf.spec.add_var(4)
+    z = cnf.spec.add_var(4)
+    u = cnf.spec.add_var(4)
+    cnf.add_clause([(x, {0, 1})])
+    cnf.add_clause([(x, {2, 3}), (y, {1, 2})])  # narrows y -> {1, 2}
+    cnf.add_clause([(y, {0, 1, 2}), (u, {0})])  # satisfied since D(y) <= {0,1,2}
+    cnf.add_clause([(y, {0, 3}), (z, {2, 3})])  # narrows z -> {2, 3}
+    cnf.add_clause([(z, {1, 2, 3})])  # subsumed unit clause
+
+    circuit, stats = _compile_with_stats(cnf, smooth=True)
+    assert stats.decisions == 0
+    assert circuit.is_decomposable()
+    assert circuit.is_deterministic()
+    assert circuit.is_smooth()
+    assert fd.model_count(circuit) == 32
+    got = {
+        (a[x], a[y], a[z], a[u])
+        for _, a in fd.enumerate_models(circuit, [0.0] * cnf.spec.total)
+    }
+    assert got == set(cnf.models())
+
+    # Mid-fixpoint empty clause () contradiction with 0 decisions.
+    cnf_empty = cnf.copy()
+    cnf_empty.add_clause([(y, {0}), (z, {0, 1})])
+    c_empty, st_empty = _compile_with_stats(cnf_empty, smooth=True)
+    assert st_empty.decisions == 0
+    assert not fd.is_satisfiable(c_empty)
+    assert fd.model_count(c_empty) == 0
+
+    # Disjoint unit intersection contradiction with 0 decisions.
+    cnf_disjoint = cnf.copy()
+    cnf_disjoint.add_clause([(z, {0, 1})])
+    c_disjoint, st_disjoint = _compile_with_stats(cnf_disjoint, smooth=True)
+    assert st_disjoint.decisions == 0
+    assert not fd.is_satisfiable(c_disjoint)
+    assert fd.model_count(c_disjoint) == 0
+
+
+def test_fd_raw_clause_normalization():
+    cnf = fd.FDCnf()
+    v = cnf.spec.add_var(3)
+    w = cnf.spec.add_var(2)
+    # Bypass add_clause: duplicate-variable literals, empty literal, and tautology.
+    cnf.clauses.append(
+        ((v, frozenset({0})), (v, frozenset({1})), (w, frozenset({0})))
+    )
+    cnf.clauses.append(((v, frozenset({0, 1})), (w, frozenset())))
+    cnf.clauses.append(((v, frozenset({0, 1})), (v, frozenset({2}))))
+
+    for heuristic in ("dynamic", "minfill", "dtree"):
+        circuit, stats = _compile_with_stats(
+            cnf, heuristic=heuristic, smooth=True
+        )
+        assert stats.decisions == 0
+        assert fd.model_count(circuit) == 4
+        got = {
+            (a[v], a[w])
+            for _, a in fd.enumerate_models(circuit, [0.0] * cnf.spec.total)
+        }
+        assert got == {(0, 0), (0, 1), (1, 0), (1, 1)}
+
+    # Raw clause whose literals all normalize to empty -> UNSAT.
+    cnf_unsat = fd.FDCnf()
+    u = cnf_unsat.spec.add_var(3)
+    cnf_unsat.clauses.append(((u, frozenset()), (u, frozenset({9}))))
+    c_unsat = fd.compile_fd(cnf_unsat, smooth=True)
+    assert not fd.is_satisfiable(c_unsat)
+    assert fd.model_count(c_unsat) == 0
+
+
+@pytest.mark.parametrize("seed", range(15))
+def test_fd_binary_equivalence_with_boolean_compiler(seed):
+    import modenexus
+
+    rng = random.Random(500 + seed)
+    n = rng.randint(4, 6)
+    bool_clauses = []
+    fd_cnf = fd.FDCnf()
+    for _ in range(n):
+        fd_cnf.spec.add_var(2)
+
+    # Include ternary clauses so compile_cnf uses DPLL rather than acyclic 2-CNF tree-DP.
+    bool_clauses.append((1, 2, 3))
+    fd_cnf.add_clause([(0, {1}), (1, {1}), (2, {1})])
+    for _ in range(rng.randint(4, 10)):
+        width = rng.choice((1, 2, 3, 3))
+        vs = rng.sample(range(n), width)
+        bc = []
+        fc = []
+        for v in vs:
+            sign = rng.choice((False, True))
+            bc.append((v + 1) if sign else -(v + 1))
+            fc.append((v, {1} if sign else {0}))
+        bool_clauses.append(tuple(bc))
+        fd_cnf.add_clause(fc)
+
+    order_zero = list(range(n))
+    rng.shuffle(order_zero)
+    order_one = [v + 1 for v in order_zero]
+
+    b_snaps = []
+    b_circ = modenexus.compile_cnf(
+        modenexus.CNF(num_vars=n, clauses=bool_clauses),
+        var_order=order_one,
+        smooth=True,
+        control=modenexus.CompileControl(progress=b_snaps.append),
+    )
+    f_circ, f_stats = _compile_with_stats(
+        fd_cnf, var_order=order_zero, smooth=True
+    )
+
+    assert modenexus.model_count(b_circ) == fd.model_count(f_circ)
+    assert b_snaps[-1].decisions == f_stats.decisions
+
+    probs = {v + 1: rng.uniform(0.1, 0.9) for v in range(n)}
+    b_weights = modenexus.weights_from_probs(n, probs)
+    f_weights = []
+    for v in range(n):
+        p = probs[v + 1]
+        f_weights.extend([1.0 - p, p])
+    assert modenexus.wmc(b_circ, b_weights) == pytest.approx(
+        fd.wmc(f_circ, f_weights), rel=1e-9
+    )
+
+    b_costs = modenexus.costs_from_probs(n, probs)
+    f_costs = [-math.log(w) for w in f_weights]
+    b_best, _ = modenexus.mpe(b_circ, b_costs)
+    f_best, _ = fd.mpe(f_circ, f_costs)
+    if math.isinf(b_best):
+        assert math.isinf(f_best)
+    else:
+        assert b_best == pytest.approx(f_best, rel=1e-9)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_fd_signed_cnf_differential_fuzzing(seed):
+    rng = random.Random(1000 + seed)
+    num_vars = rng.randint(4, 6)
+    cnf = fd.FDCnf()
+    sizes = [rng.choice((1, 2, 3, 4, 5)) for _ in range(num_vars)]
+    for s in sizes:
+        cnf.spec.add_var(s)
+
+    num_clauses = rng.randint(3, 14)
+    for _ in range(num_clauses):
+        width = rng.choice((1, 1, 2, 2, 3))
+        cvars = rng.sample(range(num_vars), min(width, num_vars))
+        lits = []
+        for v in cvars:
+            if sizes[v] == 1:
+                k = rng.choice((0, 1))
+            else:
+                k = rng.randint(1, sizes[v] - 1)
+            lits.append((v, rng.sample(range(sizes[v]), k)))
+        cnf.add_clause(lits)
+
+    # Optional root domain restriction on 1-2 variables.
+    for v in rng.sample(range(num_vars), rng.randint(0, 2)):
+        if sizes[v] >= 2:
+            k = rng.randint(1, sizes[v] - 1)
+            cnf.add_clause([(v, rng.sample(range(sizes[v]), k))])
+
+    mode = seed % 4
+    if mode == 0:
+        circuit = fd.compile_fd(cnf, heuristic="dynamic", smooth=True)
+    elif mode == 1:
+        circuit = fd.compile_fd(cnf, heuristic="minfill", smooth=True)
+    elif mode == 2:
+        circuit = fd.compile_fd(cnf, heuristic="dtree", smooth=True)
+    else:
+        perm = list(range(num_vars))
+        rng.shuffle(perm)
+        circuit = fd.compile_fd(cnf, var_order=perm, smooth=True)
+
+    assert circuit.is_decomposable()
+    assert circuit.is_deterministic()
+    assert circuit.is_smooth()
+
+    models = list(cnf.models())
+    model_set = set(models)
+    assert fd.model_count(circuit) == len(models)
+
+    weights = random_fd_weights(rng, cnf.spec)
+    expected_wmc = sum(model_weight(m, cnf.spec, weights) for m in models)
+    assert fd.wmc(circuit, weights) == pytest.approx(expected_wmc, rel=1e-9)
+
+    costs = [-math.log(w) for w in weights]
+    enumerated = list(fd.enumerate_models(circuit, costs))
+    assert len(enumerated) == len(models)
+    enum_set = {
+        tuple(a[v] for v in range(num_vars)) for _, a in enumerated
+    }
+    assert enum_set == model_set
+
+    if models:
+        expected_best = min(
+            sum(costs[cnf.spec.mvlit(v, val)] for v, val in enumerate(m))
+            for m in models
+        )
+        got_best, got_assign = fd.mpe(circuit, costs)
+        assert got_best == pytest.approx(expected_best, rel=1e-9)
+        assert tuple(got_assign[v] for v in range(num_vars)) in model_set
+    else:
+        assert fd.mpe(circuit, costs) == (math.inf, None)
+
+    map_vars = rng.sample(range(num_vars), min(2, num_vars))
+    map_circ = fd.compile_fd(cnf, var_order=map_vars, smooth=True)
+    log_w = [math.log(w) for w in weights]
+    mass = defaultdict(float)
+    for m in models:
+        mass[tuple(m[v] for v in map_vars)] += model_weight(
+            m, cnf.spec, weights
+        )
+    expected_map = sorted((-math.log(v), k) for k, v in mass.items() if v > 0)
+    got_map = list(fd.enumerate_map(map_circ, log_w, map_vars))
+    assert len(got_map) == len(expected_map)
+    for (c, a), (exp_c, exp_k) in zip(got_map, expected_map):
+        assert c == pytest.approx(exp_c, rel=1e-9)
+        assert tuple(a[v] for v in map_vars) == exp_k
