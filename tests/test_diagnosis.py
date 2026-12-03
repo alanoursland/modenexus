@@ -76,6 +76,44 @@ def test_positive_diagnosis_limit_returns_top_ranked_result(method):
     ]
 
 
+@pytest.mark.parametrize("size", [500, 1000])
+def test_ranked_diagnosis_on_deep_mode_chain(size):
+    model = SystemModel()
+    modes = [
+        model.mode(f"c{i}", ("normal", "degraded", "failed"), (0.8, 0.15, 0.05))
+        for i in range(size)
+    ]
+    for left, right in zip(modes, modes[1:]):
+        model.add((left != "failed") | (right != "failed"))
+    system = model.compile()
+
+    # Sum the mass of valid prefixes by whether their last component failed.
+    healthy, failed = 1.0, 0.0
+    for _ in modes:
+        healthy, failed = 0.95 * (healthy + failed), 0.05 * healthy
+    log_evidence = math.log(healthy + failed)
+    best_cost = -size * math.log(0.8)
+    next_cost = best_cost + math.log(0.8 / 0.15)
+
+    for query in (system.diagnoses, system.map_diagnoses):
+        single = query({}, k=1)
+        ranked = query({}, k=3)
+        assert single == ranked[:1]
+        assert [d.cost for d in ranked] == pytest.approx(
+            [best_cost, next_cost, next_cost]
+        )
+        assert [math.log(d.posterior) for d in ranked] == pytest.approx(
+            [-cost - log_evidence for cost in (best_cost, next_cost, next_cost)]
+        )
+        assert all(len(d.modes) == size for d in ranked)
+        assert set(ranked[0].modes.values()) == {"normal"}
+        for diagnosis in ranked[1:]:
+            labels = list(diagnosis.modes.values())
+            assert labels.count("degraded") == 1
+            assert labels.count("normal") == size - 1
+        assert ranked[1].modes != ranked[2].modes
+
+
 def test_mode_posteriors():
     sys = build_two_valve_system()
     post = sys.mode_posteriors({"flow": False})

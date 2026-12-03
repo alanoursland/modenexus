@@ -71,13 +71,25 @@ def build_map_vs_mpe_system():
 
 def test_map_and_mpe_rankings_differ():
     sys = build_map_vs_mpe_system()
-    mpe_first = sys.diagnoses({}, k=1)[0].modes["m"]
-    map_diags = sys.map_diagnoses({}, k=2)
-    assert mpe_first == "b"
-    assert map_diags[0].modes["m"] == "a"
-    assert map_diags[0].posterior == pytest.approx(0.90 / 1.45)
-    assert map_diags[1].posterior == pytest.approx(0.55 / 1.45)
-    assert sum(d.posterior for d in map_diags) == pytest.approx(1.0)
+    full = sys.diagnoses({}, k=4, project_to_modes=False)
+    assert [d.modes["m"] for d in full] == ["b", "a", "a"]
+    assert {d.state["y"] for d in full[1:]} == {False, True}
+
+    projected = sys.diagnoses({}, k=3)
+    marginal = sys.map_diagnoses({}, k=3)
+    assert [d.modes["m"] for d in projected] == ["b", "a"]
+    assert [d.modes["m"] for d in marginal] == ["a", "b"]
+    for diagnoses, masses in (
+        (full, [0.55, 0.45, 0.45]),
+        (projected, [0.55, 0.45]),
+        (marginal, [0.90, 0.55]),
+    ):
+        assert [d.cost for d in diagnoses] == pytest.approx(
+            [-math.log(mass) for mass in masses]
+        )
+        assert [d.posterior for d in diagnoses] == pytest.approx(
+            [mass / 1.45 for mass in masses]
+        )
 
 
 def test_map_agrees_with_mode_posteriors():

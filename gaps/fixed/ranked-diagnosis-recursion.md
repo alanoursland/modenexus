@@ -13,9 +13,9 @@ components, `diagnoses({}, k=1)` and `map_diagnoses({}, k=1)` raise
 `RecursionError` at the default recursion limit. Direct `fd.mpe` succeeds at
 1,000 components on the 7,996-node circuit.
 
-[`_NodeStream`](../modenexus/kbest.py) recursively requests child derivations
-and can request successors while materializing the current derivation. The
-same problem affects a request for the first result.
+Before the fix, `_NodeStream` recursively requested child derivations
+and could request successors while materializing the current derivation.
+The same problem affected a request for the first result.
 
 ## Why it matters
 
@@ -31,3 +31,20 @@ effective stack limit.
   projection and deduplication for MPE diagnoses, and summation over hidden
   assignments for MAP diagnoses. Any single-best fast path preserves the
   evidence normalization used by the corresponding API.
+
+## Verification
+
+The [ranked iterator](../../modenexus/kbest.py) serves child rank requests
+with an explicit stack. AND derivations share child items and only flatten
+their literals when a result is requested. Successors are offered on the
+next request.
+
+The [deep-chain regression](../../tests/test_diagnosis.py) checks the
+assignments, costs, and normalized posteriors for both APIs at 500 and
+1,000 components with `k=1` and `k=3`. The expected evidence mass comes
+from a two-state recurrence. The [small reference case](../../tests/test_map.py)
+checks complete states, mode deduplication, MAP summation, and normalization.
+The chain benchmark completed both ranked queries at all six sizes.
+
+The full suite ran with Anaconda Python 3.11.7 (431 passed, 1 skipped
+because c2d was unavailable).

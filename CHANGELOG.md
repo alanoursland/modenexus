@@ -4,8 +4,31 @@ Notable user-facing changes are recorded here for inclusion in release notes.
 
 ## Unreleased
 
+### Fixed
+
+- Editing a state dictionary in a `TrackedBelief` now clears its exactness
+  and retained-mass claims when the metadata is read. Copies and slices
+  have independent state dictionaries, and slices that omit rows drop the
+  claims. The planner no longer attributes an edited belief to the
+  tracker's exact posterior.
+- `SystemModel.compile()` now honors cancellation and time limits during
+  formula expansion. Progress snapshots identify the `expand` and
+  `compile` phases. An interrupted compile leaves the model ready to
+  retry.
+- System and planner declarations reject duplicate categorical labels.
+  Loading compiled systems also rejects duplicate labels that would make
+  decoded states ambiguous.
+- `TorchCircuit.marginals()` returns NaNs for rows with impossible evidence.
+  Valid rows in the same batch still return posterior probabilities.
+- `diagnoses()` and `map_diagnoses()` return an empty list without running
+  inference for `k=0`. Both raise `ValueError` for negative limits.
+- Ranked MPE and marginal-MAP queries use an explicit work stack, avoiding
+  Python recursion errors on deep compiled circuits.
+
 ### Performance
 
+- Finite-domain formula encoding reuses shared subexpressions, avoiding
+  repeated traversal in formulas such as a folded XOR.
 - Sped up FD compilation roughly 4x on large chained/temporal theories by
   replacing per-visit union-find component detection with clause variable
   bitmasks (greedy single-component fast path + exact disjoint-mask merge),

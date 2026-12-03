@@ -7,12 +7,19 @@ from __future__ import annotations
 
 import heapq
 import math
+from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .circuit import AND, FALSE, LIT, OR, TRUE, Circuit, lit_index
-from .invariants import ModeNexusInvariantError
 
 Derivation = Tuple[float, Tuple[int, ...]]  # (cost, sorted literal tuple)
+
+
+@dataclass(frozen=True, slots=True)
+class _RankedItem:
+    cost: float
+    literals: Tuple[int, ...] = ()
+    children: Tuple[_RankedItem, ...] = ()
 
 
 class _NodeStream:
@@ -21,83 +28,105 @@ class _NodeStream:
     ``get(i)`` returns the i-th cheapest derivation or None if fewer exist.
     """
 
-    __slots__ = ("items", "_heap", "_seen", "_kind", "_children", "_counter")
+    __slots__ = (
+        "items", "_heap", "_seen", "_kind", "_children", "_counter",
+        "_initialized", "_pending",
+    )
 
     def __init__(self, kind: int, children: Sequence["_NodeStream"],
                  first: Optional[Derivation]):
-        self.items: List[Derivation] = []
+        self.items: List[_RankedItem] = []
         self._kind = kind
         self._children = list(children)
         self._heap: List = []
         self._seen: set = set()
         self._counter = 0
-        if kind in (LIT, TRUE):
-            if first is not None:
-                self.items.append(first)
-        elif kind == OR:
-            for ci, child in enumerate(self._children):
-                d = child.get(0)
-                if d is not None:
-                    self._push(d[0], (ci, 0))
-        elif kind == AND:
-            vec = (0,) * len(self._children)
-            self._try_push_vec(vec)
+        self._initialized = kind in (LIT, TRUE, FALSE)
+        self._pending: Optional[Tuple[int, ...]] = None
+        if first is not None:
+            self.items.append(_RankedItem(*first))
 
-    # -- heap helpers ---------------------------------------------------
-    def _push(self, cost: float, state) -> None:
-        heapq.heappush(self._heap, (cost, self._counter, state))
+    def _push(self, item: _RankedItem, state: Tuple[int, ...]) -> None:
+        heapq.heappush(self._heap, (item.cost, self._counter, state, item))
         self._counter += 1
 
-    def _try_push_vec(self, vec: Tuple[int, ...]) -> None:
+    def _offer_branch(
+        self, child_index: int, rank: int
+    ) -> Iterator[Tuple[_NodeStream, int]]:
+        child = self._children[child_index]
+        if rank >= len(child.items):
+            yield child, rank
+        if rank < len(child.items):
+            self._push(child.items[rank], (child_index, rank))
+
+    def _offer_product(
+        self, vec: Tuple[int, ...]
+    ) -> Iterator[Tuple[_NodeStream, int]]:
         if vec in self._seen:
             return
-        cost = 0.0
-        for child, idx in zip(self._children, vec):
-            d = child.get(idx)
-            if d is None:
-                return
-            cost += d[0]
         self._seen.add(vec)
-        self._push(cost, vec)
+        cost = 0.0
+        children = []
+        for child, idx in zip(self._children, vec):
+            if idx >= len(child.items):
+                yield child, idx
+            if idx >= len(child.items):
+                return
+            item = child.items[idx]
+            cost += item.cost
+            children.append(item)
+        self._push(_RankedItem(cost, children=tuple(children)), vec)
 
-    def _materialize_next(self) -> bool:
-        if not self._heap:
-            return False
-        cost, _, state = heapq.heappop(self._heap)
-        if self._kind == OR:
-            ci, idx = state
-            d = self._children[ci].get(idx)
-            if d is None:
-                raise ModeNexusInvariantError(
-                    "ranked OR heap referenced a missing child derivation"
-                )
-            self.items.append(d)
-            nxt = self._children[ci].get(idx + 1)
-            if nxt is not None:
-                self._push(nxt[0], (ci, idx + 1))
-        else:  # AND
-            vec = state
-            lits: List[int] = []
-            for child, idx in zip(self._children, vec):
-                d = child.get(idx)
-                if d is None:
-                    raise ModeNexusInvariantError(
-                        "ranked AND heap referenced a missing child "
-                        "derivation"
-                    )
-                lits.extend(d[1])
-            self.items.append((cost, tuple(sorted(lits, key=abs))))
-            for pos in range(len(vec)):
-                nxt = list(vec)
-                nxt[pos] += 1
-                self._try_push_vec(tuple(nxt))
-        return True
+    def _fill(self, rank: int) -> Iterator[Tuple[_NodeStream, int]]:
+        """Yield child requests for the explicit work stack to service."""
+        if not self._initialized:
+            if self._kind == OR:
+                for child_index in range(len(self._children)):
+                    yield from self._offer_branch(child_index, 0)
+            else:  # AND
+                yield from self._offer_product((0,) * len(self._children))
+            self._initialized = True
+
+        while len(self.items) <= rank:
+            # Expand successors only when another item is requested.
+            pending = self._pending
+            if pending is not None:
+                if self._kind == OR:
+                    child_index, child_rank = pending
+                    yield from self._offer_branch(child_index, child_rank + 1)
+                else:  # AND
+                    for pos, child_rank in enumerate(pending):
+                        successor = (
+                            pending[:pos] + (child_rank + 1,) + pending[pos + 1:]
+                        )
+                        yield from self._offer_product(successor)
+                self._pending = None
+            if not self._heap:
+                return
+            _, _, self._pending, item = heapq.heappop(self._heap)
+            self.items.append(item)
 
     def get(self, i: int) -> Optional[Derivation]:
-        while len(self.items) <= i:
-            if not self._materialize_next():
-                return None
-        return self.items[i]
+        if i >= len(self.items):
+            work = [self._fill(i)]
+            while work:
+                request = next(work[-1], None)
+                if request is None:
+                    work.pop()
+                else:
+                    child, rank = request
+                    work.append(child._fill(rank))
+        if i >= len(self.items):
+            return None
+
+        item = self.items[i]
+        literals = []
+        stack = [item]
+        while stack:
+            node = stack.pop()
+            literals.extend(node.literals)
+            stack.extend(reversed(node.children))
+        return item.cost, tuple(sorted(literals, key=abs))
 
 
 def enumerate_map(

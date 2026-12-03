@@ -30,8 +30,6 @@ evidence and defines concrete completion criteria.
   approximate — precisely the regime where the honesty metric matters;
   consoles must render "mass unreported".
 
-- [MN-01 · Ranked diagnosis recursion](ranked-diagnosis-recursion.md) —
-  both ranked diagnosis APIs fail on deep circuits, even for one result.
 - [MN-02 · Constrained learning objective](constrained-learning-objective.md) —
   EM and Adam need an explicit contract for telemetry sampled conditional
   on hard constraints.
@@ -42,6 +40,7 @@ None.
 
 ## Fixed
 
+- [MN-01 · Ranked diagnosis recursion](fixed/ranked-diagnosis-recursion.md)
 - [MN-06 · Zero-result diagnosis queries](fixed/diagnosis-zero-result-count.md)
 - [MN-04 · Impossible Torch evidence marginals](fixed/torch-impossible-evidence-marginals.md)
 - [MN-05 · Duplicate categorical labels](fixed/duplicate-categorical-labels.md)
