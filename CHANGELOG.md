@@ -4,6 +4,16 @@ Notable user-facing changes are recorded here for inclusion in release notes.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-07
+
+### Added
+
+- `model_count()` and `fd.model_count()` now accept an optional `evidence`
+  mapping (`{var: bool}` for Boolean circuits, `{var: value_or_values}` for
+  finite-domain circuits) to compute conditioned counts directly in
+  arbitrary-precision `int` arithmetic without rebuilding the circuit or losing
+  precision above $2^{53}$ in floating-point `wmc()`.
+
 ### Fixed
 
 - Editing a state dictionary in a `TrackedBelief` now clears its exactness
@@ -18,6 +28,8 @@ Notable user-facing changes are recorded here for inclusion in release notes.
 - System and planner declarations reject duplicate categorical labels.
   Loading compiled systems also rejects duplicate labels that would make
   decoded states ambiguous.
+- `FDSpec.full()` and finite-domain clause normalization reject negative or
+  out-of-range variable indices with `ValueError`.
 - `TorchCircuit.marginals()` returns NaNs for rows with impossible evidence.
   Valid rows in the same batch still return posterior probabilities.
 - `diagnoses()` and `map_diagnoses()` return an empty list without running

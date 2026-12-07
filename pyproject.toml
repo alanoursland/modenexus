@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "modenexus"
-version = "0.2.0"
+version = "0.3.0"
 description = "Decomposable Negation Normal Form (DNNF) compilation, weighted inference, and diagnosis, with optional PyTorch GPU evaluation"
 readme = "README.md"
 requires-python = ">=3.10"
