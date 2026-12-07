@@ -33,3 +33,7 @@ python examples/valve_diagnosis.py
 - New queries, compiler transformations, or planner guarantees must include a reference/property test on small randomized instances (see `tests/helpers.py`, `tests/test_fd.py`, and `tests/planning_oracle.py` for the pattern) and update [`CONTRACTS.md`](CONTRACTS.md) when adding or changing a semantic contract.
 - For compiler or evaluator performance changes, run `python bench/run.py` and `python bench/scale.py` and report circuit node counts and timings in the PR description.
 - Background architecture lives in [`docs/DESIGN.md`](docs/DESIGN.md), exactness and invariant contracts in [`CONTRACTS.md`](CONTRACTS.md), and open roadmap directions in [`docs/FUTURE_WORK.md`](docs/FUTURE_WORK.md) and [`gaps/README.md`](gaps/README.md).
+
+## Support and Governance
+
+`modenexus` is maintained by Alan Oursland as an open-source research and engineering library under the MIT license. All user support, bug triage, and design discussions take place publicly on [GitHub Issues](https://github.com/alanoursland/modenexus/issues) and pull requests. Bug reports that affect documented exactness or runtime invariant contracts in [`CONTRACTS.md`](CONTRACTS.md) are prioritized ahead of new features, and breaking API changes are documented in [`CHANGELOG.md`](CHANGELOG.md) with versioned releases on GitHub and PyPI.

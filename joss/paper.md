@@ -63,7 +63,7 @@ Four design choices shape the library:
 
 # AI usage disclosure
 
-Generative AI tools (Claude by Anthropic, Codex by OpenAI, and Gemini / Antigravity by Google DeepMind) assisted with code implementation, compiler refactoring, differential and adversarial test generation, documentation, and editing of this manuscript. All software architecture, mathematical contracts (`CONTRACTS.md`), algorithmic designs, and verification criteria were specified and reviewed by the author, and all code was validated against independent brute-force enumerators, exhaustive reference oracles, and runtime invariant checks.
+Generative AI tools were used across implementation, testing, documentation, and manuscript editing: Claude Fable 5 (Anthropic) assisted with initial compiler, evaluator, PyTorch backend, tutorial, and draft paper scaffolding; GPT-5.6 Sol and GPT-6.2 Sol (OpenAI) assisted with belief-space planning, resource-control and contract hardening, compiler bitmask indexing, and adversarial test suites; and Gemini 3.1 Pro via Antigravity (Google DeepMind) assisted with signed-CNF domain-narrowing propagation, arbitrary-precision conditioned model counting, CI configuration, and editing of this manuscript. The human author specified all problem framing, architectural tradeoffs, mathematical contracts (`CONTRACTS.md`), and verification criteria, and reviewed, edited, and validated all AI-assisted outputs against independent brute-force enumerators, exhaustive reference oracles, and runtime invariant checks.
 
 # Acknowledgements
 
