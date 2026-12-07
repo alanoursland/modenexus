@@ -1,102 +1,72 @@
 ---
-title: 'modenexus: compiled DNNF reasoning, model-based diagnosis, and learning on one circuit'
+title: 'modenexus: compiled finite-domain reasoning, model-based diagnosis, belief planning, and differentiable learning in Python'
 tags:
   - Python
   - knowledge compilation
-  - model counting
+  - d-DNNF
   - model-based diagnosis
+  - belief-space planning
   - probabilistic circuits
   - PyTorch
 authors:
   - name: Alan Oursland
+    orcid: 0009-0006-4976-3801
     affiliation: 1
 affiliations:
   - name: Independent researcher, USA
     index: 1
-date: 21 July 2026
+date: 7 December 2026
 bibliography: paper.bib
 ---
 
 # Summary
 
-`modenexus` compiles finite-domain constraint theories into smooth
-deterministic decomposable negation normal form (d-DNNF) circuits
-[@darwiche2001; @darwiche2002map] and answers probabilistic queries on
-the compiled artifact in time linear in its size. Queries are semiring
-evaluations [@kimmig2017; @chavira2008]: satisfiability, model
-counting, weighted model counting, most-probable explanations, exact
-marginal MAP (via constrained compilation), lazily ordered model
-enumeration, and exact sampling. Leaves are atomic assignments
-(`valve=stuck_closed`); leaf weights read as negative log
-probabilities, so best-first enumeration returns explanations ordered
-from most to least probable.
+`modenexus` is a Python library that compiles logical models of engineered systems into tractable circuits and uses those circuits for probabilistic inference, fault diagnosis, state tracking, planning under uncertainty, and parameter learning. Users describe how a system works in plain declarative terms: components with discrete operating and fault modes, failure priors, noisy sensors, quantized continuous measurements, and logical rules linking them. `modenexus` compiles that description once offline into a smooth deterministic decomposable negation normal form (d-DNNF) circuit [@darwiche2001; @darwiche2002map].
 
-On the circuit core sits a model-based diagnosis layer in the tradition
-of compiled spacecraft health management [@barrett2005]: component
-modes with priors, noisy sensors, quantized continuous observables,
-and soft (virtual) evidence; temporal mode tracking with
-command-conditioned, correlated, and compiled joint transition
-constraints; and learning — exact EM and gradient training of priors,
-plus neural observation models trained through the circuit with no
-labels for the observables. A batched PyTorch evaluator makes the
-circuit differentiable; by the differential semantics of d-DNNF
-[@darwiche2003], one backward pass yields every posterior marginal.
+Once compiled, online queries reduce to fast feed-forward passes over the circuit in time linear in its size [@chavira2008; @kimmig2017]. From one compiled artifact, `modenexus` computes exact unconditional and conditioned model counts, posterior probabilities, ranked fault explanations [@darwiche2004weighted; @huang2005], active sensor recommendations, filtered beliefs over time, observation-conditional recovery plans, and learned failure rates or neural sensor models via an optional batched PyTorch backend.
 
 # Statement of need
 
-Open-source tooling covers fragments of this stack: d-DNNF compilers
-without query or learning layers [@muise2012; @lagniez2017],
-decision-diagram packages without diagnosis semantics, and
-probabilistic-circuit learners without logical modeling front ends
-[@peharz2020; @choi2020]. Neurosymbolic systems that train networks
-through weighted model counting [@xu2018; @manhaeve2018] target logic
-programming rather than system-model diagnosis. `modenexus` integrates
-the full lifecycle — model, compile, simulate, monitor, diagnose,
-learn — behind one representation, in pure Python with an optional
-torch extra, and cross-validates every inference path against
-brute-force enumeration or closed forms (280+ tests). Output from the
-external compiler c2d is loadable through the same query stack.
+Systems that monitor and control physical equipment (such as valves, pumps, batteries, or spacecraft subsystems) must reason simultaneously about hard physical rules and uncertain failures or noisy measurements. Running exact probabilistic inference directly on raw logical constraints at runtime is $\#\mathrm{P}$-hard in the worst case, while hand-building Bayesian networks or factor graphs makes deterministic multi-mode fault logic awkward to express and maintain.
 
-The library also serves research use directly: it is an exactly
-solvable instance family for studying the expectation-maximization
-structure of gradient-based training [@oursland2025], with a
-machine-checked experiment suite (`tests/test_implicit_em.py`)
-verifying that circuit gradients equal posterior responsibilities to
-machine precision.
+Compiled autonomy architectures developed at NASA/JPL, such as MEXEC [@barrett2004; @barrett2005; @barrett2006], showed how to solve this problem by compiling a declarative system model offline into a circuit and answering diagnosis and command-planning queries online. However, those historic flight systems were closed-source C++ engines restricted to minimum-cost explanations, without calibrated posterior probabilities, marginal-MAP fault ranking, certified belief-space policies, or learning from telemetry. Researchers, educators, and engineers prototyping autonomous health-management or neurosymbolic systems have lacked an open-source, inspectable package that brings this complete lifecycle together. `modenexus` provides that stack with a zero-dependency pure-Python core, an optional `torch` GPU extra, and a thirteen-chapter tutorial suitable for classroom and self-guided study.
 
-# Functionality overview
+# State of the field
 
-- `modenexus.fd`: finite-domain CNF, native d-way decision-DNNF compiler
-  (unit propagation, component decomposition, caching; iterative core),
-  semiring queries, enumeration, marginal MAP, sampling, smoothing.
-- `modenexus.diagnosis`: `SystemModel` DSL (modes, sensors with
-  false-positive/negative rates, quantized ranges with threshold
-  atoms), ranked and minimum-cardinality diagnoses, exact posteriors,
-  value-of-information sensor ranking, EM prior learning.
-- `modenexus.tracking`: beam-filtered belief over joint mode assignments,
-  exact HMM filtering when the beam covers the space; transition
-  matrices, per-step overrides, previous-state-dependent rates, and
-  compiled joint transition constraints.
-- `modenexus.torch_backend` / `modenexus.torch_learn`: layered batched
-  evaluation (log-probability and tropical semirings), autograd
-  marginals, batched MPE, gradient prior learning, neural observation
-  model training.
-- `modenexus.cnf` / `modenexus.nnf_io` / `modenexus.external`: DIMACS and c2d `.nnf`
-  interop, external compiler driver.
+Several existing open-source packages cover specific parts of tractable reasoning, neurosymbolic learning, and fault analysis. `modenexus` complements them by combining these tasks over one representation:
 
-Benchmarks (`bench/`) include a scale study: circuit size grows
-linearly on structured models (a 32-bit ripple-carry adder with 160
-stuck-at fault modes compiles to 5,777 nodes; a 200-stage process line
-to 9,201), and the constrained marginal-MAP order is measured to be
-free on chain-structured models and exponential on gate-level
-networks.
+- **Knowledge compilers and decision-diagram engines.** C++ compilers such as `dsharp` [@muise2012] and `D4` [@lagniez2017] set the performance standard for large-scale Boolean CNF compilation and $\#\mathrm{SAT}$ counting, `ddnnife` [@sundermann2024ddnnife] provides fast post-compilation queries for software feature models, and `SDD` [@darwiche2011sdd] provides canonical decision diagrams supporting incremental Boolean operations. Those tools focus on Boolean logic and configuration analysis rather than declarative multi-valued fault modeling, temporal belief tracking, planning, or parameter learning.
+- **GPU probabilistic-circuit libraries.** Frameworks such as Einsum Networks [@peharz2020] and `PyJuice` [@liu2024pyjuice] deliver high-throughput GPU inference and parameter/structure learning for large statistical probabilistic circuits [@choi2020]. Their focus is statistical generative modeling rather than compiling declarative logical constraint specifications or providing model-based diagnosis and belief-planning engines.
+- **Neurosymbolic logic systems.** `DeepProbLog` [@manhaeve2018], building on differentiable WMC objectives such as Semantic Loss [@xu2018], introduced end-to-end neural training through compiled logic programs. `modenexus` applies differentiable WMC to finite-domain component health management, marginal-MAP fault ranking, and conditional recovery planning.
+- **SAT-based diagnosis and fault-simulation toolkits.** In Python, `PySAT` [@ignatiev2018pysat] is widely used for online SAT/MaxSAT consistency and hitting-set diagnosis, avoiding offline circuit blowup on large single-shot checks while running solver search online without exact WMC posteriors or circuit learning. NASA's `fmdtools` [@hulse2021fmdtools] simulates how injected faults propagate *forward* during early resilience design, whereas `modenexus` infers fault distributions and recovery actions *backward* from partial, noisy telemetry.
+
+Contributing this full lifecycle upstream into any single existing package would cut against its design scope: specialized C++/Rust $\#\mathrm{SAT}$ tools stay focused on Boolean counting without probabilistic diagnosis or PyTorch layers, while GPU statistical-circuit libraries are not built around signed-CNF compilation or belief-tree planning. `modenexus` provides a self-contained mid-scale stack over a single multi-valued circuit representation.
+
+# Software design
+
+Four design choices shape the library:
+
+1. **Native finite-domain circuits (`modenexus.fd`).** Variables keep their categorical domains directly (`valve1=stuck_closed`) instead of expanding into public one-hot Boolean encodings, and decision `OR` nodes branch $d$-ways. An iterative compiler combines bitmask connected-component splitting, component caching, and fixpoint domain-narrowing unit propagation on set literals, emitting deterministic domain gadgets when narrowed variables detach from remaining clauses.
+2. **Semiring evaluation and marginal-MAP ordering (`modenexus.eval`, `modenexus.kbest`, `modenexus.diagnosis`).** Online queries change only the arithmetic operations at `AND` and `OR` nodes: arbitrary-precision `int` counting (preserving exactness above $2^{53}$), floating-point and log-space WMC for posteriors and sensor value of information, and tropical $(\min, +)$ sweeps with lazy hypergraph enumeration [@huang2005] for MPE explanations. Ordering mode variables first during compilation (`modes_first=True`) enables exact marginal-MAP diagnosis (`map_diagnoses`) by summing out non-mode subtrees in closed form.
+3. **Resource controls, approximation tracking, and runtime invariants (`CompileControl`, `modenexus.tracking`, `modenexus.planning`).** Offline compilation and multi-step planning accept `CompileControl` and `PlanControl` objects for cooperative timeouts, node/branch caps, cancellation, and progress snapshots. `ModeTracker` maintains a beam-filtered belief over time and records exactness and retained probability mass on `TrackedBelief` objects, with `refine_until` replaying history at wider beams when needed. `Planner.plan_belief` builds observation-conditional policy trees with regret and chance-constraint bounds that narrow their claim scope when upstream belief mass is truncated. Runtime postcondition checks (`ModeNexusInvariantError`, documented in `CONTRACTS.md`) verify probability normalization, evidence retention, EM monotonicity, and certificate bounds.
+4. **Batched differentiable evaluation (`modenexus.torch_backend`, `modenexus.torch_learn`).** `TorchCircuit` groups circuit nodes by depth into batched tensor operations. Using Darwiche's differential semantics [@darwiche2003], one forward pass and one `autograd` backward pass compute all posterior marginals across a batch, supporting both closed-form EM (`fit_priors`) and weakly supervised training of neural observation models from unlabeled sensor inputs.
+
+**Scope and limitations.** Choosing a readable, pure-Python finite-domain compiler trades raw C++ SAT-competition throughput for inspectability and vertical integration. `modenexus` targets structured system and research models with tens to roughly two hundred components (circuits of thousands to tens of thousands of nodes), rather than large unstructured CNF benchmarks. Likewise, `modes_first` marginal-MAP compilation is nearly free on serial process lines (`bench/scale.py`) but can grow exponentially on densely coupled gate networks, and unrolling long planning horizons increases compile work superlinearly. Resource budgets and preflight work estimators (`estimate_belief_work`) expose these costs before and during execution.
+
+# Research impact statement
+
+`modenexus` currently supports three publicly verifiable lines of research and educational use:
+
+- **Testing EM and gradient-descent equivalence on exact circuits:** Because a smooth d-DNNF evaluated in log space is a directed acyclic graph of `logsumexp` and sum nodes with exact ground-truth posteriors, `tests/test_implicit_em.py` uses `modenexus` to test the predictions of @oursland2025 directly. Those experiments verify to float64 precision (`2.2e-16`) that backpropagation computes exact E-step posterior probabilities, confirm that closed-form EM (`fit_priors`) and gradient descent (`fit_priors_torch`) converge to the same maximum-likelihood priors, and reproduce the unnormalized scale degeneracies that motivate `ObservationTrainer`'s per-observable `log_softmax` blocks.
+- **Arithmetic circuit bounds and qualitative-physics compilation:** The public `arithmetic_ddnnf` study [@oursland2026arithmetic] builds on `modenexus` to investigate d-DNNF circuit representations and bounded divisor counting across binary and higher-radix multiplication encodings, which motivated `0.3.0`'s signed-CNF domain-narrowing propagation and $>2^{53}$ exact conditioned `model_count`. Within `modenexus` itself, `examples/cascaded_tanks.py` and `tests/test_qsim_tanks.py` compile qualitative differential equation rules into circuits whose model sets recover complete QSIM qualitative envisionments in a single sweep.
+- **Verification baselines and executable curriculum:** Every compiler, evaluator, tracker, learner, and planner path is checked by 493 automated tests against brute-force enumeration, closed-form posteriors, and an independent exhaustive horizon-two planning oracle (`tests/planning_oracle.py`). Reproducible scaling benchmarks (`bench/scale.py`) document linear circuit growth on structured topologies (a 32-bit ripple-carry adder with 160 fault modes compiles to 5,777 nodes in under one second; a 120-stage process line compiles to 5,521 nodes in ~6 seconds), and all code blocks across the thirteen-chapter `tutorial/` curriculum are continuously executed in CI (`tests/test_tutorial_blocks.py`).
+
+# AI usage disclosure
+
+Generative AI tools (Claude by Anthropic, Codex by OpenAI, and Gemini / Antigravity by Google DeepMind) assisted with code implementation, compiler refactoring, differential and adversarial test generation, documentation, and editing of this manuscript. All software architecture, mathematical contracts (`CONTRACTS.md`), algorithmic designs, and verification criteria were specified and reviewed by the author, and all code was validated against independent brute-force enumerators, exhaustive reference oracles, and runtime invariant checks.
 
 # Acknowledgements
 
-The architecture follows the DNNF diagnosis lineage of Adnan Darwiche
-and the NASA/JPL compiled-diagnosis systems. Development was assisted
-by Claude (Anthropic); the design direction, the underlying
-probabilistic interpretation, and the verification standards are the
-author's.
+The motivation for `modenexus` traces back to the author's 2003 internship at NASA's Jet Propulsion Laboratory working with Anthony Barrett on compiled model-based diagnosis and execution [@barrett2004cluster; @barrett2004; @barrett2005; @barrett2006], building on the knowledge-compilation work of Adnan Darwiche. This work received no external funding.
 
 # References

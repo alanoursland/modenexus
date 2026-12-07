@@ -1,5 +1,8 @@
 # modenexus
 
+[![tests](https://github.com/alanoursland/modenexus/actions/workflows/tests.yml/badge.svg)](https://github.com/alanoursland/modenexus/actions/workflows/tests.yml)
+[![PyPI version](https://img.shields.io/pypi/v/modenexus.svg)](https://pypi.org/project/modenexus/)
+
 Compilation of propositional theories to **Decomposable Negation Normal
 Form (DNNF)**, tractable weighted reasoning on the compiled circuits, and
 model-based diagnosis — with an optional **PyTorch backend** for batched
