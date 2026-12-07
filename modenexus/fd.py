@@ -10,7 +10,18 @@ import math
 import sys
 from collections import Counter
 from itertools import product
-from typing import Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import (
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from .circuit import AND, FALSE, LIT, OR, TRUE
 from .compile_control import CompileControl, _CompileSession
@@ -921,8 +932,72 @@ def is_satisfiable(circuit: FDCircuit) -> bool:
     return vals[circuit.root]
 
 
-def model_count(circuit: FDCircuit) -> int:
+def model_count(
+    circuit: FDCircuit,
+    evidence: Optional[Mapping[int, Union[int, Iterable[int]]]] = None,
+) -> int:
+    """Return the exact integer model count for a smooth FD d-DNNF.
+
+    When ``evidence`` maps ``var`` to a single domain index or an iterable
+    of allowed domain indices, counts only consistent models in
+    arbitrary-precision ``int`` arithmetic without rebuilding the circuit.
+    """
     _require_smooth_ddnnf(circuit)
+    if evidence is not None:
+        if not isinstance(evidence, Mapping):
+            raise ValueError(
+                "evidence must be a mapping of {var: value_or_values}"
+            )
+        spec = circuit.spec
+        allowed = [1] * spec.total
+        for var, raw in evidence.items():
+            if (
+                not isinstance(var, int)
+                or isinstance(var, bool)
+                or not 0 <= var < spec.num_vars
+            ):
+                raise ValueError(
+                    f"evidence variable {var!r} out of range for FDSpec"
+                )
+            size = spec.sizes[var]
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                if not 0 <= raw < size:
+                    raise ValueError(
+                        f"value {raw} out of domain for var {var}"
+                    )
+                keep = {raw}
+            elif isinstance(raw, Iterable) and not isinstance(
+                raw, (str, bytes)
+            ):
+                keep = set()
+                for val in raw:
+                    if not isinstance(val, int) or isinstance(val, bool):
+                        raise ValueError(
+                            f"evidence value {val!r} for var {var} must be an int"
+                        )
+                    if not 0 <= val < size:
+                        raise ValueError(
+                            f"value {val} out of domain for var {var}"
+                        )
+                    keep.add(val)
+            else:
+                raise ValueError(
+                    f"evidence for var {var} must be an int or iterable of ints"
+                )
+            base = spec.offsets[var]
+            for val in range(size):
+                if val not in keep:
+                    allowed[base + val] = 0
+        if evidence:
+            vals = _forward(
+                circuit,
+                lambda ml: allowed[ml],
+                lambda a, b: a + b,
+                lambda a, b: a * b,
+                0,
+                1,
+            )
+            return vals[circuit.root]
     vals = _forward(
         circuit, lambda ml: 1, lambda a, b: a + b,
         lambda a, b: a * b, 0, 1,

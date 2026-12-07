@@ -492,3 +492,66 @@ def test_fd_signed_cnf_differential_fuzzing(seed):
     for (c, a), (exp_c, exp_k) in zip(got_map, expected_map):
         assert c == pytest.approx(exp_c, rel=1e-9)
         assert tuple(a[v] for v in map_vars) == exp_k
+
+
+def test_fd_conditioned_model_count_and_large_int_precision():
+    rng = random.Random(202612)
+    for _ in range(15):
+        cnf = random_fd_cnf(rng, 5, 8)
+        circuit = fd.compile_fd(cnf, smooth=True)
+        models = list(cnf.models())
+
+        ev = {
+            0: rng.randrange(cnf.spec.sizes[0]),
+            1: set(
+                rng.sample(
+                    range(cnf.spec.sizes[1]),
+                    rng.randint(1, cnf.spec.sizes[1]),
+                )
+            ),
+            2: range(0, cnf.spec.sizes[2], 2),
+        }
+        expected = sum(
+            1
+            for m in models
+            if m[0] == ev[0] and m[1] in ev[1] and m[2] in ev[2]
+        )
+        got = fd.model_count(circuit, ev)
+        assert type(got) is int
+        assert got == expected
+        assert fd.model_count(circuit, {}) == fd.model_count(circuit)
+        assert fd.model_count(circuit, {0: set()}) == 0
+
+    with pytest.raises(ValueError, match="out of range"):
+        fd.model_count(circuit, {-1: 0})
+    with pytest.raises(ValueError, match="out of range"):
+        fd.model_count(circuit, {True: 0})
+    with pytest.raises(ValueError, match="out of domain"):
+        fd.model_count(circuit, {0: cnf.spec.sizes[0]})
+    with pytest.raises(ValueError, match="out of domain"):
+        fd.model_count(circuit, {0: [0, cnf.spec.sizes[0]]})
+    with pytest.raises(ValueError, match="must be an int"):
+        fd.model_count(circuit, {0: [True]})
+    with pytest.raises(ValueError, match="int or iterable"):
+        fd.model_count(circuit, {0: True})
+    with pytest.raises(ValueError, match="int or iterable"):
+        fd.model_count(circuit, {0: "0"})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="mapping"):
+        fd.model_count(circuit, [(0, 0)])  # type: ignore[arg-type]
+
+    # > 2^53 exactness check: 31 radix-4 variables, clause requiring at least
+    # one of v_1..v_30 != 0, conditioned on v_0 in {1, 2, 3}.
+    big_cnf = fd.FDCnf()
+    for _ in range(31):
+        big_cnf.spec.add_var(4)
+    big_cnf.add_clause([(v, {1, 2, 3}) for v in range(1, 31)])
+    big_circ = fd.compile_fd(big_cnf, var_order=list(range(31)), smooth=True)
+
+    exact = 3 * ((4 ** 30) - 1)
+    assert exact > (1 << 61)
+    got_big = fd.model_count(big_circ, {0: {1, 2, 3}})
+    assert type(got_big) is int
+    assert got_big == exact
+
+    float_weights = [0.0, 1.0, 1.0, 1.0] + [1.0] * (30 * 4)
+    assert int(fd.wmc(big_circ, float_weights)) != exact

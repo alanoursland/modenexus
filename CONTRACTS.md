@@ -177,6 +177,12 @@ queries over the original variables.
 deterministic decomposable input. Public evaluators that require this structure
 reject circuits that fail the available structural checks.
 
+`model_count` and `fd.model_count` evaluate over Python's arbitrary-precision
+`int` semiring (`0`/`1`), returning exact integer counts even above $2^{53}$,
+both unconditionally and when an optional `evidence` mapping restricts Boolean
+values or finite-domain value sets in place. `wmc` and `log_wmc` evaluate in
+IEEE-754 double-precision `float` arithmetic.
+
 MPE uses additive literal or value costs and returns a minimum-cost satisfying
 assignment. Ranked enumeration is ordered by the same additive cost.
 

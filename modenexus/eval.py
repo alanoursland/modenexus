@@ -8,7 +8,7 @@ listed in ``CONTRACTS.md``.
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .circuit import AND, FALSE, LIT, OR, TRUE, Circuit, lit_index
 
@@ -103,8 +103,46 @@ def is_satisfiable(circuit: Circuit) -> bool:
     return vals[circuit.root]
 
 
-def model_count(circuit: Circuit) -> int:
-    """Count models; the circuit must be a smooth d-DNNF."""
+def model_count(
+    circuit: Circuit, evidence: Optional[Mapping[int, bool]] = None
+) -> int:
+    """Return the exact integer model count for a smooth d-DNNF.
+
+    When ``evidence`` maps ``{var: bool}``, counts only models consistent
+    with ``evidence`` in arbitrary-precision ``int`` arithmetic without
+    rebuilding the circuit.
+    """
+    _require_smooth_ddnnf(circuit)
+    if evidence is not None:
+        if not isinstance(evidence, Mapping):
+            raise ValueError("evidence must be a mapping of {var: bool}")
+        allowed = [1] * (2 * circuit.num_vars)
+        for var, value in evidence.items():
+            if (
+                not isinstance(var, int)
+                or isinstance(var, bool)
+                or not 1 <= var <= circuit.num_vars
+            ):
+                raise ValueError(
+                    f"evidence variable {var!r} is outside "
+                    f"1..{circuit.num_vars}"
+                )
+            if not isinstance(value, bool):
+                raise ValueError(
+                    f"evidence value for variable {var} must be boolean"
+                )
+            forbidden = -var if value else var
+            allowed[lit_index(forbidden)] = 0
+        if evidence:
+            vals = _forward(
+                circuit,
+                leaf=lambda lit: allowed[lit_index(lit)],
+                add=lambda a, b: a + b,
+                mul=lambda a, b: a * b,
+                zero=0,
+                one=1,
+            )
+            return vals[circuit.root]
     _require_smooth_ddnnf(circuit)
     vals = _forward(
         circuit,
